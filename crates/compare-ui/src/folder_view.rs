@@ -284,7 +284,6 @@ fn paint_gutter(
         Vec2::new(BADGE_COL - 10.0, 18.0),
     );
     widgets::badge(
-        ui,
         painter,
         badge_rect,
         dir_row_badge(row.status),

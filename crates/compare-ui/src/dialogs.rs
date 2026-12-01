@@ -136,11 +136,13 @@ impl NewSessionDialog {
         self.open = false;
     }
 
-    /// Called by the app when a probe event arrives.
+    /// Called by the app when a probe event arrives. A stale event (older
+    /// generation) releases the running flag but never overwrites the shown
+    /// result, so a late response cannot leave the dialog spinning forever.
     pub fn record_probe(&mut self, generation: u64, ok: bool, message: String) {
+        self.probe_running = false;
         if generation == self.generation {
             self.probe = Some((generation, ok, message));
-            self.probe_running = false;
         }
     }
 
@@ -319,5 +321,25 @@ impl NewSessionDialog {
     /// Pops the queued FTPS probe request (drained by the app each frame).
     pub fn take_probe_request(&mut self) -> Option<(u64, SideConfig)> {
         self.pending_probe.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NewSessionDialog;
+
+    #[test]
+    fn stale_probe_event_releases_running_state() {
+        let mut dialog = NewSessionDialog::new();
+        dialog.generation = 5;
+        dialog.probe_running = true;
+        dialog.record_probe(4, false, "stale".to_string());
+        assert!(
+            !dialog.probe_running,
+            "stale event must clear the running flag"
+        );
+        assert!(dialog.probe.is_none(), "stale event must not set a result");
+        dialog.record_probe(5, true, "ok".to_string());
+        assert_eq!(dialog.probe, Some((5, true, "ok".to_string())));
     }
 }

@@ -356,8 +356,10 @@ fn paint_line(
     );
 }
 
+/// Approximate monospace advance width (px) at the body font size; tab
+/// expansion and inline highlight spans are pixel-positioned with it.
 fn char_width_hint(_ui: &egui::Ui) -> f32 {
-    7.25 // monospace 13px default advance; measured once per frame upstream
+    7.25
 }
 
 /// Paints the diff minimap: colored ticks for every changed group + click/

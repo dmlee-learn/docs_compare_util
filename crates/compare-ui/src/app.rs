@@ -71,8 +71,11 @@ fn toast_expiry() -> Instant {
 
 impl RustCompareApp {
     /// Drains every pending [`UiEvent`] and folds it into the workspace.
-    fn pump_events(&mut self) {
+    /// Returns whether anything arrived, i.e. whether the workspace changed.
+    fn pump_events(&mut self) -> bool {
+        let mut mutated = false;
         while let Ok(event) = self.events.try_recv() {
+            mutated = true;
             match event {
                 UiEvent::FolderSessionReady {
                     request_id,
@@ -190,6 +193,7 @@ impl RustCompareApp {
                 },
             }
         }
+        mutated
     }
 
     /// A new folder session materialized both sides: open its tab and kick
@@ -412,7 +416,8 @@ impl RustCompareApp {
     }
 
     /// Global keyboard shortcuts (Ctrl+N/W/Tab, F8 navigation).
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+    /// Returns whether any shortcut fired.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) -> bool {
         let (ctrl_n, ctrl_w, ctrl_tab, ctrl_shift_tab, next, prev) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::N) && i.modifiers.ctrl,
@@ -423,25 +428,32 @@ impl RustCompareApp {
                 i.key_pressed(egui::Key::F8) && i.modifiers.shift,
             )
         });
+        let mut fired = false;
         if ctrl_n {
             self.new_session.open();
+            fired = true;
         }
         if ctrl_w {
             self.ws.close_active();
+            fired = true;
         }
         if ctrl_tab {
             self.ws.cycle_tab(1);
+            fired = true;
         }
         if ctrl_shift_tab {
             self.ws.cycle_tab(-1);
+            fired = true;
         }
         if next || prev {
             if let Some(TabContent::File(file)) = self.ws.active_tab_mut().map(|t| &mut t.content) {
                 if let Some(row) = file.step_group(next) {
                     file.scroll.center_on(row as f32 * crate::file_view::LINE_H);
+                    fired = true;
                 }
             }
         }
+        fired
     }
 
     /// Mirrors the workspace into the AI bridge (best-effort, non-blocking).
@@ -464,7 +476,9 @@ impl RustCompareApp {
     }
 
     /// Window tab bar (agents.md §4.D.1): click focuses, × closes.
-    fn show_tab_bar(&mut self, ui: &mut Ui) {
+    /// Returns whether focus or the tab set changed.
+    fn show_tab_bar(&mut self, ui: &mut Ui) -> bool {
+        let mut mutated = false;
         ui.horizontal(|ui| {
             let active = self.ws.active_id().cloned();
             let tabs: Vec<(TabId, String)> = self
@@ -483,12 +497,15 @@ impl RustCompareApp {
                     .clicked()
                 {
                     self.ws.focus(&id);
+                    mutated = true;
                 }
                 if ui.small_button("×").clicked() && self.ws.close_tab(&id) {
                     self.toast = Some((format!("탭 닫힘: {title}"), toast_expiry()));
+                    mutated = true;
                 }
             }
         });
+        mutated
     }
 
     /// Bottom status strip with the transient toast.
@@ -508,10 +525,14 @@ impl RustCompareApp {
 
 impl eframe::App for RustCompareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.pump_events();
+        let mut mutated = self.pump_events();
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.show_toolbar(ui));
-        egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| self.show_tab_bar(ui));
+        let mut tabs_changed = false;
+        egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
+            tabs_changed = self.show_tab_bar(ui);
+        });
+        mutated |= tabs_changed;
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| self.show_status_bar(ui));
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -538,22 +559,28 @@ impl eframe::App for RustCompareApp {
                 }
             }
             for (id, action) in folder_actions {
+                mutated = true;
                 self.handle_folder_action(&id, action);
             }
             for (id, action) in file_actions {
+                mutated = true;
                 self.handle_file_action(&id, action);
             }
         });
 
         if let Some(request) = self.new_session.show(ctx) {
+            mutated = true;
             self.start_new_session(request);
         }
         if let Some((generation, config)) = self.new_session.take_probe_request() {
+            mutated = true;
             self.runner.test_ftps(generation, &config);
         }
 
-        self.handle_shortcuts(ctx);
-        self.publish_bridge();
+        mutated |= self.handle_shortcuts(ctx);
+        if mutated {
+            self.publish_bridge();
+        }
     }
 }
 /// Installs a Korean-capable font (Windows: Malgun Gothic) as a fallback

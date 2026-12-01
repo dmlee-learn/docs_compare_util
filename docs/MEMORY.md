@@ -168,3 +168,21 @@
 6. 설계 트레이드오프(문서화된 의도, 결함 아님): `ftps.rs::client_trace`(eprintln 기반, tracing 불일치 — VFS-05 진단 잔재), `dir_diff`의 순차 파일 검증(FTPS 다중 파일 시 병목 — bounded fan-out 후보), `open_read_stream`/`stat`의 사전 LIST(libunftp 150 쿼크 대응).
 
 **Pitfall Avoided**: 리뷰 증거 로그(check_gate.log)를 루트에 남기면 위 5번과 같은 루트 오염을 재발시킨다 — 증거는 보고서/MEMORY에 요약하고 로그 파일은 즉시 삭제.
+
+## 2026-12-01 — 리뷰 결함 수정 적용 (poteto-mode, 결함 1~4 + 저장소 위생)
+
+**적용 내용**:
+1. **bridge 발행 dirty-gate** (`app.rs`): `update()`가 프레임마다 `publish_bridge()` 하던 것을 `mutated` 플래그로 게이트 — `pump_events`/`show_tab_bar`/`handle_shortcuts`가 변이 여부를 반환하고, 폴더/파일 액션·세션 요청·probe 요청에서 `mutated=true`. 변이 프레임에서만 스냅샷 구성 → 유휴 60fps의 rows 클론 + `diff_hunks` 전체 재계산 소멸.
+2. **probe 성공 판정** (`runner.rs`): `ok`를 표시 문자열(`starts_with("연결 실패")`)이 아닌 `probe_side`의 `Result` 변형에서 직접 도출(`(bool, String)` 튜플).
+3. **probe 고착 해소** (`dialogs.rs`): `record_probe`가 generation 불일치 이벤트에서도 `probe_running = false`를 무조건 설정(표시 결과는 계속 generation 일치 시에만 갱신). 회귀 테스트 `stale_probe_event_releases_running_state` 추가.
+4. **죽은 코드 삭제** (`widgets.rs`): `mono_width`·`vertical_scrollbar`(+단일 호출자 `painter_stub`)·`fill_rect` 제거, `badge`의 미사용 `ui` 매개변수 제거(folder_view 호출부 갱신), 헤더 문서 실제 내용으로 교정. `file_view.rs::char_width_hint` 허위 주석("measured once per frame upstream") 교정.
+
+**저장소 위생**: `git init` + baseline 커밋(`9bcfbf5`) — 이후 모든 변경이 diff로 추적됨. 루트 로그 14개·`.clinerules.legacy.bak`·`scripts/check.ps1.python-only.bak`·손상된 루트 `TEST_PLAN.md`·`AGENTS_DEDUP_DECISION.md` 삭제. 중복 스크립트: `setup-cline-pstack.ps1`을 `_2`(스킬별 Junction, 신버전) 내용으로 교체, `setup_agent_env-v4.py` 삭제(v4_1_1이 수정판: WinError 183 해결). 삭제 파일 전부 baseline 커밋에 보존 — 복구 `git show 9bcfbf5:<path>`. (AGENTS_DEDUP_DECISION.md의 ".bak 유지" 권고는 git 기준점 보존으로 대체.)
+
+**검증 결과 (2026-12-01)**: `scripts\check.bat` 6단계 전부 통과, `GATE_EXIT=0`. `cargo test -p compare-ui`: lib 19(+1) + ui_state 4 = 23 passed. 전체 워크스페이스 120 passed / 0 failed. 결함 패턴 grep 재확인: `starts_with("연결 실패")`, `mono_width`, `vertical_scrollbar`, `painter_stub`, `fill_rect` 소스 0건(MEMORY 역사 기록만 존재). 코드 diff: 6 files, +69/−85.
+
+**Pitfall Avoided**:
+- egui 패널 show 클로저에서 외부 `bool`을 캡처해 변이하는 패턴은 edition 2021 disjoint capture로 안전 — `pump_events`/`show_tab_bar`/`handle_shortcuts`의 변이-반환 시그니처로 dirty-gate 구현.
+- 표시 문자열로 상태를 판정하지 말 것 — 포맷 변경이 로직을 깨뜨린다(F2 교훈). 신호는 데이터(`Result` 변형)에서 읽는다.
+- 문서 선두 편집 시 잘못된 삽입으로 임시 텍스트가 파일 맨 앞에 들어간 사고 발생 — 즉시 제거 후 1행 read + 잔재 패턴 카운트 0으로 무결성 재검증. 파일 선두 삽입은 앵커 기반 교체가 안전.
+- PowerShell 명령 문자열 선두에 역따옴표(`)가 남으면 `CommandNotFoundException` — 명령 입력에 인용 문자 잔재 금지.

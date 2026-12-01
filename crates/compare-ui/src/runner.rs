@@ -226,11 +226,10 @@ impl SessionRunner {
         let events = self.events.clone();
         let config = config.clone();
         self.handle.spawn(async move {
-            let message = match probe_side(&config).await {
-                Ok(detail) => format!("연결 성공: {detail}"),
-                Err(error) => format!("연결 실패: {error}"),
+            let (ok, message) = match probe_side(&config).await {
+                Ok(detail) => (true, format!("연결 성공: {detail}")),
+                Err(error) => (false, format!("연결 실패: {error}")),
             };
-            let ok = !message.starts_with("연결 실패");
             let _ = events
                 .send(UiEvent::FtpsTested {
                     generation,
