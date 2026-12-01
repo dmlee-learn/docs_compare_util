@@ -186,3 +186,17 @@
 - 표시 문자열로 상태를 판정하지 말 것 — 포맷 변경이 로직을 깨뜨린다(F2 교훈). 신호는 데이터(`Result` 변형)에서 읽는다.
 - 문서 선두 편집 시 잘못된 삽입으로 임시 텍스트가 파일 맨 앞에 들어간 사고 발생 — 즉시 제거 후 1행 read + 잔재 패턴 카운트 0으로 무결성 재검증. 파일 선두 삽입은 앵커 기반 교체가 안전.
 - PowerShell 명령 문자열 선두에 역따옴표(`)가 남으면 `CommandNotFoundException` — 명령 입력에 인용 문자 잔재 금지.
+
+## 2026-12-01 — git status 반복 출력 규명 + 미커밋 결함 수정 커밋 + EOL 정상화
+
+**증상**: 직전 세션에서 `git status --short; git diff --stat` 출력이 수십 번 반복 표시, 매번 수정 파일당 "LF will be replaced by CRLF" 경고 6줄 동반.
+
+**원인**: ① 결함 수정 1~4가 검증(GATE_EXIT=0)까지 끝나고도 최종 커밋 없이 방치 → 세션 재개 때마다 변경 흔적 재확인을 반복(수십 번 실행의 주범). ② `core.autocrlf=true` + `.gitattributes` 부재 → status/diff가 파일을 읽을 때마다 경고 출력. ③ 인덱스는 전부 LF인데 작업 복사본만 CRLF인 파일 23개 혼용(잠재 재발원).
+
+**조치**:
+1. 미커밋 결함 수정 7파일(+87/−85) 커밋 `d760d60` (게이트 사전 재검증 GATE_EXIT=0).
+2. `.gitattributes` 신설(`* text=auto eol=lf`, `*.bat/*.cmd/*.ps1 eol=crlf`) 커밋 `50c8a85` — 소스 LF, Windows 스크립트 CRLF 고정.
+3. `git ls-files --eol` 감사 후 w/crlf 23파일 + w/mixed check.bat를 삭제 → 재체크아웃으로 강제 재작성. **파일이 존재하면 round-trip clean으로 판정되어 건너뛰므로 checkout-index/renormalize만으론 불충분 — 삭제 후 재체크아웃이 강제 재작성의 확실한 방법.**
+4. 최종: 인덱스 전부 LF, worktree는 ps1/bat 3개만 CRLF(정책대로), `git status` 클린 + 경고 0건, 게이트 재실행 GATE_EXIT=0.
+
+**교훈**: 검증을 통과한 작업은 즉시 커밋할 것 — 미커밋 상태는 세션 강제종료 시 유실과 반복 재확인의 직접 원인. 경고 스팸 근절은 autocrlf 조정이 아니라 `.gitattributes`로 eol 정책을 선언 + worktree 강제 재작성(delete → checkout)으로 완결한다.
