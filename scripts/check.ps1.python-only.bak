@@ -1,0 +1,32 @@
+# [아카이브] 원본 check.ps1 — Python 전용 검증 게이트 (2026-11-30 Rust+Python 하이브리드 버전으로 교체되기 전 버전)
+
+$ErrorActionPreference = "Stop"
+
+function Invoke-Tool {
+    param([string]$Cmd, [string[]]$ArgsList)
+    if (Get-Command uv -ErrorAction SilentlyContinue) {
+        uv run $Cmd @ArgsList
+    } else {
+        & $Cmd @ArgsList
+    }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+Write-Host "1/4 [Lint & Format] Ruff 검사 중..." -ForegroundColor Cyan
+Invoke-Tool "ruff" @("check", ".")
+Invoke-Tool "ruff" @("format", "--check", ".")
+
+Write-Host "2/4 [Type Check] Mypy 엄격 타입 검사 중..." -ForegroundColor Cyan
+Invoke-Tool "mypy" @("src", "tests")
+
+Write-Host "3/4 [Architecture] Import-Linter 경계 검사 중..." -ForegroundColor Cyan
+try {
+    Invoke-Tool "lint-imports" @()
+} catch {
+    Write-Host "  (import-linter 미설치 또는 미설정 - 건너뜀)" -ForegroundColor Yellow
+}
+
+Write-Host "4/4 [Verification] Pytest 실행 중..." -ForegroundColor Cyan
+Invoke-Tool "pytest" @("-v")
+
+Write-Host "✅ 모든 검증을 통과했습니다!" -ForegroundColor Green

@@ -1,0 +1,20 @@
+[package]
+name = "compare-ai-bridge"
+description = "Local HTTP/MCP server exposing active GUI comparison state to external AI agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+compare-core = { path = "../compare-core" }
+compare-vfs = { path = "../compare-vfs" }
+axum = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tower = { workspace = true }
+http-body-util = { workspace = true }

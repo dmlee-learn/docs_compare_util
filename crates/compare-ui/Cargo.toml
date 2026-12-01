@@ -1,0 +1,18 @@
+[package]
+name = "compare-ui"
+description = "Tabbed GUI application (egui/eframe) hosting compare-core and compare-ai-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+compare-core = { path = "../compare-core" }
+compare-ai-bridge = { path = "../compare-ai-bridge" }
+compare-vfs = { path = "../compare-vfs" }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+rfd = { workspace = true }

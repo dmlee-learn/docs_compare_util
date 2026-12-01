@@ -1,0 +1,21 @@
+# ============================================================
+# [참고용] pyproject.toml 에 추가할 결정론적 통제 설정 예시
+# ============================================================
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "ANN", "BLE", "ERA", "FIX", "S", "SIM"]
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+
+[tool.importlinter]
+root_package = "app"
+
+[[tool.importlinter.contracts]]
+name = "Domain isolation"
+type = "forbidden"
+source_modules = ["app.domain"]
+forbidden_modules = ["app.infra", "app.api"]

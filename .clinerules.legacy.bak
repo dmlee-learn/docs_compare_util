@@ -1,0 +1,6 @@
+## Cline Self-Verification Loop (Mandatory)
+- Every time you create or modify Rust files, you MUST run `cargo check --workspace` using the terminal tool before finishing your turn.
+- If `cargo check` or `cargo test` fails, analyze the compiler error, fix it, and re-run until exit code is 0.
+- After completing each milestone, append a brief summary of lessons learned and architectural decisions to `docs/MEMORY.md` so future sessions maintain context.
+- **Test Plan Compliance**: Before marking any Phase complete, implement and run all corresponding test IDs defined in `docs/TEST_PLAN.md` (e.g., `VFS-01..05`, `DIR-01..04`, `TXT-01..03`, `AI-01..04`, `UI-01..04`).
+- **Mock FTPS Testing**: Use an in-process Rust FTP/FTPS server crate (such as `libunftp` + `unftp-sbe-fs` in `[dev-dependencies]`) so FTPS TLS tests run offline in CI without requiring an external FTP server.

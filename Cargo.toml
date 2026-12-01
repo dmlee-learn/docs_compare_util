@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/compare-vfs",
+    "crates/compare-core",
+    "crates/compare-ai-bridge",
+    "crates/compare-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# --- Async runtime ---
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+
+# --- FTPS (FTP over SSL/TLS) ---
+# tokio-async-native-tls: tokio async + native-tls TLS provider
+# deprecated: enables connect_secure_implicit() for Implicit FTPS (port 990)
+suppaftp = { version = "13.0", features = ["tokio-async-native-tls", "deprecated"] }
+
+# --- Serialization ---
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# --- Error handling & logging ---
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# --- Directory traversal ---
+walkdir = "2"
+
+# --- Core diff & hashing (Phase 2: compare-core) ---
+similar = { version = "3", features = ["text"] }
+blake3 = "1"
+tokio-util = "0.7"
+
+# --- Local AI bridge (Phase 3: compare-ai-bridge) ---
+axum = "0.8"
+
+# --- GUI (Phase 4: compare-ui) ---
+# eframe 0.29 pinned: `run_native` creator returns Result, Rounding-based
+# painter API, stable `show_rows` / `fonts.layout_job` surface used by the UI.
+eframe = { version = "0.29", default-features = false, features = [
+    "default_fonts",
+    "glow",
+] }
+egui = "0.29"
+rfd = "0.15"
+
+# --- Test-only dependencies ---
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[profile.release]
+lto = "thin"

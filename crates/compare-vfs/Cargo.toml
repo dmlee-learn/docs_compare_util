@@ -1,0 +1,29 @@
+[package]
+name = "compare-vfs"
+description = "Virtual File System abstraction: Local filesystem + FTPS (Explicit/Implicit TLS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+async-trait = { workspace = true }
+suppaftp = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+# Timestamp conversion for FTP MDTM replies (same major version as suppaftp uses)
+jiff = "1"
+
+[dev-dependencies]
+# In-process FTP/FTPS server for offline TLS tests (VFS-02..05)
+libunftp = { version = "0.25", default-features = false, features = ["ring"] }
+unftp-sbe-fs = "0.4"
+# Self-signed certificate generation for the mock FTPS server
+rcgen = "0.14"
+# rustls (ring provider) - used only by the implicit-FTPS test proxy that
+# TLS-wraps a plain libunftp server's control + data channels
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = "1"
+tempfile = { workspace = true }

@@ -1,0 +1,20 @@
+[package]
+name = "compare-core"
+description = "Pure diff & merge logic (text/directory/binary) operating over compare-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+compare-vfs = { path = "../compare-vfs" }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+similar = { workspace = true }
+blake3 = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
