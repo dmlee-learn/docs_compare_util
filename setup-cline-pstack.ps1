@@ -1,43 +1,47 @@
 $ErrorActionPreference = "Stop"
 
-$Shared = Join-Path $HOME ".agents\skills"
-$Cline = Join-Path $HOME ".cline\skills"
-
-$Source = Join-Path $Shared "pstack"
-$Target = Join-Path $Cline "pstack"
-
-Write-Host "=== Cline pstack 연결 ==="
+$Source = "$HOME\.agents\skills\pstack"
+$Cline = "$HOME\.cline\skills"
+$OldLink = "$Cline\pstack"
 
 # 원본 확인
 if (!(Test-Path "$Source\poteto-mode\SKILL.md")) {
-    throw "pstack 원본을 찾을 수 없습니다: $Source"
+    throw "pstack 원본을 찾을 수 없습니다."
 }
 
-# Cline 디렉터리 생성
 New-Item -ItemType Directory -Force -Path $Cline | Out-Null
 
-# 기존 경로 확인
-if (Test-Path $Target) {
-    $Existing = Get-Item $Target -Force
+# 기존 pstack 통합 Junction 제거 (원본은 삭제하지 않음)
+if (Test-Path $OldLink) {
+    $Item = Get-Item $OldLink -Force
 
-    if ($Existing.LinkType -eq "Junction" -and
-        $Existing.Target -eq $Source) {
-        Write-Host "이미 정상적으로 연결되어 있습니다."
+    if ($Item.LinkType -eq "Junction") {
+        cmd.exe /c rmdir "$OldLink"
     }
     else {
-        throw "기존 경로가 존재합니다. 수동 확인이 필요합니다: $Target"
+        throw "기존 pstack 경로가 Junction이 아닙니다. 수동 확인이 필요합니다."
     }
 }
-else {
+
+# 개별 Skill을 Cline 경로에 연결
+$Skills = Get-ChildItem $Source -Directory |
+    Where-Object {
+        Test-Path (Join-Path $_.FullName "SKILL.md")
+    }
+
+foreach ($Skill in $Skills) {
+    $Target = Join-Path $Cline $Skill.Name
+
+    if (Test-Path $Target) {
+        Write-Host "건너뜀: $($Skill.Name)" -ForegroundColor Yellow
+        continue
+    }
+
     New-Item -ItemType Junction `
         -Path $Target `
-        -Target $Source | Out-Null
+        -Target $Skill.FullName | Out-Null
 
-    Write-Host "Junction 연결 완료!"
+    Write-Host "연결: $($Skill.Name)" -ForegroundColor Green
 }
 
-# 결과 확인
-Get-Item $Target -Force |
-    Format-List FullName, LinkType, Target
-
-Write-Host "=== 작업 완료 ==="
+Write-Host "`n총 연결된 pstack Skills: $($Skills.Count)"
