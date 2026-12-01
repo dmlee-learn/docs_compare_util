@@ -1,0 +1,5 @@
+# Sources LF; Windows shell scripts CRLF; binaries auto-detected (no conversion).
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
