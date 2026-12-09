@@ -35,6 +35,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # --- Directory traversal ---
 walkdir = "2"
 
+# --- Date/time formatting (compare-ui: modified column) ---
+chrono = { version = "0.4", features = ["serde"] }
+
 # --- Core diff & hashing (Phase 2: compare-core) ---
 similar = { version = "3", features = ["text"] }
 blake3 = "1"
@@ -42,6 +45,9 @@ tokio-util = "0.7"
 
 # --- Local AI bridge (Phase 3: compare-ai-bridge) ---
 axum = "0.8"
+
+# --- Font file validation for user-selected editor fonts (compare-ui) ---
+ab_glyph = "0.2"
 
 # --- GUI (Phase 4: compare-ui) ---
 # eframe 0.29 pinned: `run_native` creator returns Result, Rounding-based

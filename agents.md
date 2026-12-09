@@ -1,156 +1,126 @@
-# AGENTS.md - RustCompare (Beyond Compare Clone with FTPS & AI Bridge)
+# AGENTS.md - RustCompare (Beyond Compare 클론 with FTPS & AI 브리지)
 
-## 1. Project Overview
-**RustCompare** is a high-performance, cross-platform file and directory comparison/merging tool written in Rust, inspired by Scooter Software's *Beyond Compare*.
-Core goals:
-1. **Local & Remote (FTPS) Comparison**: Seamless comparison and synchronization between local filesystems and remote servers via **FTP over Explicit/Implicit SSL/TLS (FTPS)**.
-2. **Deep Folder & Content Comparison**: Compare directory structures and verify whether files inside folders have identical content (via streaming hashes, byte-by-byte, or text-rule diffs) even across FTPS.
-3. **Tab-Based Multi-Session GUI**: Folder comparison runs in a tab; clicking a file opens a side-by-side file comparison in a new tab (or focuses an existing tab) with strict row alignment, color-coded diff semantics, and synchronized scrolling.
-4. **AI-Ready GUI & Context Bridge**: Expose active GUI diff/comparison states via a structured local interface (**MCP - Model Context Protocol** or Local JSON-RPC/HTTP Server) so AI assistants can inspect the currently active tab's diffs and suggest merges.
+> **공용 규칙 참조 (필수)**: 모든 작업 시작 시 `.agents/agents.md`를 먼저 읽어 공용 에이전트 규율(코딩 표준, 자체 검증·메모리 프로토콜, 완료 기준, 도구 호출 규율)을 동일하게 적용한다. 본 문서는 RustCompare 프로젝트 특화 사양만 담는다. 두 문서가 충돌하면 본 문서가 우선한다.
 
-## 2. Tech Stack & Recommended Crates
-Agents MUST prefer these crates to maintain architectural consistency:
-- **Language**: Rust (Edition 2021+)
-- **Async Runtime**: `tokio` (Full features — required for network I/O, FTPS, and AI IPC server).
-- **FTPS (FTP over SSL/TLS)**: `suppaftp` (with `async-rustls` or `native-tls` features enabled for Explicit/Implicit FTPS).
-- **Core Diff Algorithm**: `similar` (Myers/Patience/Histogram diff algorithms).
-- **Directory Traversal & Parallelism**: `ignore` / `walkdir` (local), `rayon` (CPU-bound diffing).
-- **Large File & Stream Hashing**: `memmap2` (local memory-mapped I/O), `blake3` (streaming cryptographic hashing for fast content verification).
-- **AI Integration Bridge**: `axum` or `jsonrpsee` / `rmcp` (to expose a local Model Context Protocol / REST endpoint from the GUI app).
-- **Serialization**: `serde`, `serde_json` (for AI context payloads and session profiles).
-- **UI Framework** *(Select one before starting)*:
-  - *Option A (Native/Fast)*: `egui` / `eframe`
-  - *Option B (Web-based/Modern)*: `tauri` (v2) + React/Svelte + Monaco Editor
-- **Error Handling & Logging**: `thiserror`, `anyhow`, `tracing`, `tracing-subscriber`.
+## 1. 프로젝트 개요
+**RustCompare**는 고성능 크로스 플랫폼 파일 및 디렉토리 비교/병합 도구로, Scooter Software의 *Beyond Compare*에서 영감을 받아 Rust로 작성되었습니다.
+핵심 목표:
+1. **로컬 및 원격(FTPS) 비교**: 로컬 파일 시스템과 원격 서버 간의 비교 및 동기화(Explicit/Implicit SSL/TLS 기반 FTPS)
+2. **심층 폴더 및 내용 비교**: 디렉토리 구조 비교 및 폴더 내 파일 내용 동일성 검증(스트리밍 해시, 바이트 단위 비교, 텍스트 규칙 기반 diff)
+3. **탭 기반 멀티 세션 GUI**: 폴더 비교는 탭에서 실행; 파일 클릭 시 새 탭에 사이드바 파일 비교 열기(기존 탭 재사용), 엄격한 행 정렬, 색상 코딩 diff 의미론, 동기화 스크롤
+4. **AI 준비 GUI 및 컨텍스트 브리지**: 활성 GUI diff/비교 상태를 구조화된 로컬 인터페이스(MCP 또는 로컬 JSON-RPC/HTTP 서버)로 노출하여 AI 어시스턴트가 현재 활성 탭의 diff를 검사하고 병합 제안
 
-## 3. Architecture & Cargo Workspace Structure
-The project MUST be organized as a Cargo Workspace with strict separation between VFS (Local/FTPS), Diff Engine, AI Bridge, and UI:
+## 2. 기술 스택 및 권장 크레이트
+건축 일관성을 위해 에이전트는 다음 크레이트를 선호해야 합니다:
+- **언어**: Rust (Edition 2021+)
+- **비동기 런타임**: `tokio` (전체 기능 — 네트워크 I/O, FTPS, AI IPC 서버에 필요)
+- **FTPS (FTP over SSL/TLS)**: `suppaftp` (Explicit/Implicit FTPS용 `async-rustls` 또는 `native-tls` 기능 활성화)
+- **코어 diff 알고리즘**: `similar` (Myers/Patience/Histogram diff 알고리즘)
+- **디렉토리 순회 및 병렬 처리**: `ignore` / `walkdir` (로컬), `rayon` (CPU 바운드 diffing)
+- **대용량 파일 및 스트림 해싱**: `memmap2` (로컬 메모리 매핑 I/O), `blake3` (빠른 내용 검증을 위한 스트리밍 암호화 해싱)
+- **AI 연동 브리지**: `axum` 또는 `jsonrpsee` / `rmcp` (GUI 앱에서 로컬 MCP/REST 엔드포인트 노출)
+- **직렬화**: `serde`, `serde_json` (AI 컨텍스트 페이로드 및 세션 프로필용)
+- **UI 프레임워크** (시작 전 하나 선택):
+  - *옵션 A (네이티브/고속)*: `egui` / `eframe`
+  - *옵션 B (웹 기반/모던)*: `tauri` (v2) + React/Svelte + Monaco Editor
+- **오류 처리 및 로깅**: `thiserror`, `anyhow`, `tracing`, `tracing-subscriber`
+
+## 3. 아키텍처 및 Cargo 워크스페이스 구조
+프로젝트는 VFS(로컬/FTPS), diff 엔진, AI 브리지, UI 간 엄격한 분리를 가진 Cargo 워크스페이스로 구성해야 합니다:
 
 ```text
 rust-compare/
-├── Cargo.toml                  # Workspace definition
-├── AGENTS.md                   # This instruction file
+├── Cargo.toml                  # 워크스페이스 정의
+├── AGENTS.md                   # 본 명령 문서
 ├── crates/
-│   ├── compare-vfs/            # Virtual File System abstraction (Local FS + FTPS over SSL/TLS)
+│   ├── compare-vfs/            # 가상 파일 시스템 추상화 (로컬 FS + FTPS over SSL/TLS)
 │   │   └── src/
-│   │       ├── lib.rs          # `FileSystem` trait (list_dir, open_read_stream, write_stream, stat)
-│   │       ├── local.rs        # Local disk implementation
-│   │       └── ftps.rs         # FTPS (Explicit/Implicit TLS) implementation with connection pooling
-│   ├── compare-core/           # Pure diff & merge logic operating over `compare-vfs`
-│   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── text_diff.rs    # Line-level & inline character/word diffing with ghost line mapping
-│   │       ├── dir_diff.rs     # Recursive folder comparison with 1:1 aligned row pairs
-│   │       ├── binary_diff.rs  # Byte-level / Hex diffing
-│   │       ├── merge.rs        # 2-way and 3-way merge resolution
-│   │       └── models.rs       # Serializable TabSession, DiffHunk, AlignedDirRow, SyncAction
-│   ├── compare-ai-bridge/      # Local API / MCP Server exposing active GUI tab state to external AI
+│   │       ├── lib.rs          # `FileSystem` 트레이트 (list_dir, open_read_stream, write_stream, stat)
+│   │       ├── local.rs        # 로컬 디스크 구현
+│   │       └── ftps.rs         # FTPS (Explicit/Implicit TLS) 구현, 연결 풀 포함
+│   ├── compare-core/           # `compare-vfs` 상에서 동작하는 순수 diff 및 병합 로직
 │   │   └── src/
 │   │       ├── lib.rs
-│   │       └── server.rs       # Endpoints: get_active_tab, list_open_tabs, get_diff_hunks, get_dir_summary
-│   └── compare-ui/             # Tabbed GUI application hosting `compare-core` and `compare-ai-bridge`
+│   │       ├── text_diff.rs    # 행 수준 및 인라인 문자/단어 diff, 고스트 라인 매핑
+│   │       ├── dir_diff.rs     # 재귀 폴더 비교, 1:1 정렬 행 쌍
+│   │       ├── binary_diff.rs  # 바이트 수준/헥스 diffing
+│   │       ├── merge.rs        # 2방향 및 3방향 병합 해결
+│   │       └── models.rs       # 직렬화 가능한 TabSession, DiffHunk, AlignedDirRow, SyncAction
+│   ├── compare-ai-bridge/      # 활성 GUI 탭 상태를 외부에 노출하는 로컬 API/MCP 서버
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       └── server.rs       # 엔드포인트: get_active_tab, list_open_tabs, get_diff_hunks, get_dir_summary
+│   └── compare-ui/             # `compare-core`와 `compare-ai-bridge`를 호스팅하는 탭형 GUI 애플리케이션
 ```
 
-## 4. Core Domain Rules & Implementation Guidelines
+## 4. 핵심 도메인 규칙 및 구현 가이드라인
 
-### A. Virtual File System & FTPS (`compare-vfs`)
-1. **Unified `FileSystem` Trait**: `compare-core` MUST NOT call `std::fs` directly for comparison targets. All file reads, directory listings, and sync writes must go through an async `FileSystem` trait so `Local <-> Local`, `Local <-> FTPS`, and `FTPS <-> FTPS` work identically.
-2. **FTPS Security & Reliability**:
-   - Support both **Explicit FTPS (`AUTH TLS`)** and **Implicit FTPS (Port 990)**, plus passive mode (`PASV`/`EPSV`).
-   - Support TLS certificate verification options (Strict CA validation vs. Allow self-signed certificates for internal servers).
-   - Implement connection pooling or bounded concurrency (e.g., `tokio::sync::Semaphore` with 2–4 max connections) so directory scans do not overwhelm the FTP server's connection limit.
+### A. 가상 파일 시스템 및 FTPS (`compare-vfs`)
+1. **통합 `FileSystem` 트레이트**: `compare-core`는 비교 대상에 대해 `std::fs`를 직접 호출해서는 안 됩니다. 모든 파일 읽기, 디렉토리 목록 조회, 동기화 쓰기는 비동기 `FileSystem` 트레이트를 통해 이루어져야 하므로 `로컬 ↔ 로컬`, `로컬 ↔ FTPS`, `FTPS ↔ FTPS` 비교가 동일한 코드 경로로 동작합니다.
+2. **FTPS 보안 및 신뢰성**:
+   - **Explicit FTPS (`AUTH TLS`)** 및 **Implicit FTPS (포트 990)** 모두 지원, 수동 모드(`PASV`/`EPSV`) 포함
+   - TLS 인증서 검증 옵션 지원 (엄격한 CA 검증 vs 내부 서버용 자체 서명 인증서 허용)
+   - 연결 풀 또는 경계된 동시성 (예: `tokio::sync::Semaphore`, 최대 2~4 연결) 구현으로 디렉토리 스캔 시 FTP 서버 연결 한도 초과 방지
 
-### B. Deep Folder & Content Comparison (`compare-core::dir_diff`)
-1. **1:1 Aligned Directory Row Model (`AlignedDirRow`)**:
-   - Directory comparison results MUST be emitted as paired rows (`left: Option<FileEntry>`, `right: Option<FileEntry>`, `status: DiffStatus`).
-   - When an item exists only on one side (`LeftOnly` or `RightOnly`), the missing side MUST explicitly be `None` so the UI renders an empty placeholder slot on the opposite side, keeping all matching items horizontally aligned at the exact same vertical row index.
-2. **Multi-Tier Content Verification**:
-   - **Tier 1 (Metadata)**: Compare file size and modification timestamp.
-   - **Tier 2 (Content Hash - Fast Exact Match)**: Stream file bytes from `compare-vfs` into a `blake3::Hasher` (using 64KB chunks) without loading entire files into RAM. If hashes match, mark as `IdenticalContent`.
-   - **Tier 3 (Rules-Based Text Content)**: When enabled (e.g., "Ignore whitespace/line-endings"), normalize streams or run `text_diff` to determine if files have identical content despite timestamp or `CRLF`/`LF` differences.
-3. **Progress & Cancellation**: Directory comparisons must accept a `CancellationToken` and stream incremental `DirDiffEvent` updates to the UI so large remote folders remain responsive.
+### B. 심층 폴더 및 내용 비교 (`compare-core::dir_diff`)
+1. **1:1 정렬 디렉토리 행 모델 (`AlignedDirRow`)**:
+   - 디렉토리 비교 결과는 짝지어진 행(`left: Option<FileEntry>`, `right: Option<FileEntry>`, `status: DiffStatus`)으로 출력되어야 합니다.
+   - 한쪽만 존재하는 항목(`LeftOnly` 또는 `RightOnly`)의 경우 누락된 쪽을 명시적으로 `None`으로 설정하여 UI가 반대쪽에 빈 플레이스홀더 슬롯을 렌더링하고, 모든 일치 항목을 정확한 동일한 수직 행 인덱스에 가로로 정렬합니다.
+2. **다단계 내용 검증**:
+   - **Tier 1 (메타데이터)**: 파일 크기 및 수정 타임스탬프 비교
+   - **Tier 2 (내용 해시 - 빠른 정확 일치)**: 전체 파일을 메모리에 로드하지 않고 `blake3::Hasher`에 파일 바이트를 스트리밍(64KB 청크)하여 해시 일치 시 `IdenticalContent`로 표시
+   - **Tier 3 (규칙 기반 텍스트 내용)**: 활성화된 경우(예: "공백/줄 끝 무시"), 정규화된 스트림 또는 `text_diff`를 실행하여 타임스탬프나 `CRLF`/`LF` 차이에도 동일한 내용인지 판단
+3. **진행 상황 및 취소**: 디렉토리 비교는 `CancellationToken`을 받아야 하며, 큰 원격 폴더에서도 UI 응답성을 위해 증분 `DirDiffEvent` 업데이트를 UI로 스트리밍해야 합니다.
 
-### C. AI Context Bridge (`compare-ai-bridge`)
-1. **Live Active-Tab State Exposure**: The GUI must maintain an `Arc<RwLock<WorkspaceState>>` (tracking all open tabs and which tab is currently focused) shared with a background server (`compare-ai-bridge`) on `127.0.0.1` (configurable port, e.g., `127.0.0.1:49152`, or stdio MCP mode).
-2. **AI Query Capabilities**: External AI agents must be able to query:
-   - `GET /tabs` (or MCP tool `list_open_tabs`): Returns all open folder/file comparison tabs and identifies the active tab.
-   - `GET /session/active` (or MCP tool `get_active_comparison`): Returns active tab's left/right paths (local or FTPS URI), comparison mode, and summary stats.
-   - `GET /session/dir-tree` (or MCP tool `list_directory_diffs`): Returns filtered list of differing/missing/identical aligned rows in a folder tab.
-   - `GET /session/file-diff` (or MCP tool `get_file_diff_hunks`): Returns structured diff hunks (with line numbers, context lines, and change types) for a file comparison tab, paginated safely for large diffs.
-3. **Security**: Bind strictly to `localhost` (`127.0.0.1`) and NEVER expose raw FTPS passwords/credentials in AI context payloads (redact credentials in URIs as `ftps://user:***@host/path`).
+### C. AI 컨텍스트 브리지 (`compare-ai-bridge`)
+1. **라이브 활성 탭 상태 노출**: GUI는 모든 열린 탭과 현재 포커스된 탭을 추적하는 `Arc<RwLock<WorkspaceState>>`를 유지하며, 백그라운드 서버(`compare-ai-bridge`)와 공유 (`127.0.0.1`, 구성 가능 포트 예: `127.0.0.1:49152`, 또는 stdio MCP 모드).
+2. **AI 쿼리 기능**: 외부 AI 에이전트는 다음을 질의할 수 있어야 합니다:
+   - `GET /tabs` (또는 MCP 도구 `list_open_tabs`): 모든 열린 폴더/파일 비교 탭 반환 및 활성 탭 식별
+   - `GET /session/active` (또는 MCP 도구 `get_active_comparison`): 활성 탭의 왼쪽/오른쪽 경로(로컬 또는 FTPS URI), 비교 모드, 요약 통계 반환
+   - `GET /session/dir-tree` (또는 MCP 도구 `list_directory_diffs`): 폴더 탭에서 다름/누락/동일한 정렬 행 필터링된 목록 반환
+   - `GET /session/file-diff` (또는 MCP 도구 `get_file_diff_hunks`): 파일 비교 탭의 구조화된 diff hunk 반환(행 번호, 컨텍스트 행, 변경 유형 포함, 큰 diff에 대해 페이지 안전하게)
+3. **보안**: 엄격하게 `localhost` (`127.0.0.1`)에 바인딩하며, 자격 증명(FTPS 비밀번호)을 AI 컨텍스트 페이로드에 절대 노출하지 않음(URI의 자격 증명은 `ftps://user:***@host/path`로 마스킹).
 
-### D. Tabbed UI / UX Principles (Strict Beyond Compare Parity)
-1. **Window Tab Management (`TabBar`)**:
-   - The main application window MUST feature a top tab bar supporting multiple concurrent comparison sessions (`FolderCompareTab` and `FileCompareTab`).
-   - Opening a folder comparison opens a `FolderCompareTab`.
-   - Clicking/double-clicking a file pair inside a `FolderCompareTab`:
-     - Checks if a `FileCompareTab` for that exact left/right file pair is already open.
-     - If **not open**, creates and appends a new `FileCompareTab` and immediately switches focus to it, rendering the side-by-side comparison.
-     - If **already open**, switches focus directly to that existing tab without duplicating it.
-   - Users can freely switch between the folder tab and opened file tabs, or close individual tabs (`x` button / middle-click / `Ctrl+W`).
-2. **1:1 Horizontal Alignment & Empty Placeholders (Folder & File Views)**:
-   - **In Folder View**: Split Left and Right tree panes. If a file/folder exists only on the Left, the Right pane MUST render a blank/hatched empty placeholder row at that exact vertical position (and vice versa) so corresponding items never drift out of horizontal alignment.
-   - **In File View**: When lines are added on one side or missing on the other, insert non-editable **ghost/phantom blank lines** (with subtle diagonal hatching or muted background) on the opposite side so identical sections always stay aligned on the exact same horizontal Y-coordinate.
-3. **Color-Coded Diff Semantics (Presence vs. Absence & Modification)**:
-   - Use distinct, high-contrast, color-blind-friendly color families so users immediately see where content exists vs. where it is missing:
-     - **Left-Only / Deleted Content**: Warm Red / Coral tint background on the Left pane (with bold red highlight on specific missing characters), paired with a muted grey/hatched empty ghost block on the Right pane.
-     - **Right-Only / Added Content**: Cool Blue or Emerald Green tint background on the Right pane (with bold highlight on specific added characters), paired with a muted grey/hatched empty ghost block on the Left pane.
-     - **Modified Content (Both Sides Present, Different)**: Amber / Soft Yellow tint background on both sides, with darker/saturated inline highlights marking the exact differing words/characters.
-     - **Identical Content**: Neutral default editor background.
-4. **Synchronized Scrolling & Viewport Lock**:
-   - Both Left and Right panes in Folder View and File View MUST share a **locked vertical and horizontal scroll offset** (`ScrollSync`).
-   - Scrolling either pane (via mouse wheel, scrollbar drag, trackpad, or keyboard) MUST simultaneously scroll the opposite pane so the exact same comparison region remains aligned side-by-side at all times.
-   - Include a Diff Minimap (Location Pane) showing color-coded ticks for all diffs across the document for instant jump-to-diff navigation, plus center-gutter one-click copy arrows (->, <-).
+### D. 탭형 UI / UX 원칙 (Strict Beyond Compare 동등성)
+1. **윈도우 탭 관리 (`TabBar`)**:
+   - 메인 애플리케이션 창은 상단에 여러 동시 비교 세션(`FolderCompareTab` 및 `FileCompareTab`)을 지원하는 탭 바를 가져야 합니다.
+   - 폴더 비교 열기는 `FolderCompareTab`을 엽니다.
+   - `FolderCompareTab` 내부에서 파일 쌍을 클릭/더블클릭 시:
+     - 정확한 왼쪽/오른쪽 파일 쌍에 대해 `FileCompareTab`이 이미 열려 있는지 확인
+     - 열려 있지 않으면 새 `FileCompareTab`을 만들고 즉시 포커스 전환, 사이드바 비교 렌더링
+     - 이미 열려 있으면 기존 탭으로 바로 포커스 전환(중복 생성 안 함)
+   - 사용자는 폴더 탭과 열린 파일 탭 간에 자유롭게 전환하거나 개별 탭을 닫을 수 있습니다(`x` 버튼 / 중간 클릭 / `Ctrl+W`).
+2. **1:1 수평 정렬 및 빈 플레이스홀더 (폴더 및 파일 뷰)**:
+   - **폴더 뷰**: 왼쪽 및 오른쪽 트리 pane 분할. 한쪽만 존재하는 파일/폴더의 경우 반대쪽 pane에 정확한 동일한 수직 위치에 빈/해치 처리된 빈 플레이스홀더 행을 렌더링하여 해당 항목들이 절대 수평으로 어긋나지 않도록 합니다.
+   - **파일 뷰**: 한쪽에서 추가되거나 누락된 줄이 있을 경우 반대쪽에 비편집 가능한 **고스트/팬텀 빈 줄** (미세한 대각선 해치 또는 음소거 배경)을 삽입하여 동일한 섹션이 항상 정확한 동일한 수평 Y 좌표에 정렬되도록 합니다.
+3. **색상 코딩 diff 의미론 (존재 vs 부재 및 수정)**:
+   - 사용자가 즉시 콘텐츠가 있는지 없는지, 수정되었는지 알 수 있도록 색맹 친화적인 뚜렷하고 높은 대비의 색상 패밀리 사용:
+     - **왼쪽 전용 / 삭제된 콘텐츠**: 왼쪽 pane에 따뜻한 빨강/코럴 배경(특정 누락 문자에 진한 빨강 하이라이트), 오른쪽 pane에 음소거된 회색/해치 처리된 빈 고스트 블록
+     - **오른쪽 전용 / 추가된 콘텐츠**: 오른쪽 pane에 시원한 파랑/에메랄드 녹색 배경(특정 추가 문자에 진한 하이라이트), 왼쪽 pane에 음소거된 회색/해치 처리된 빈 고스트 블록
+     - **수정된 콘텐츠 (양쪽 모두 존재하지만 다름)**: 양쪽 pane에 엠버/부드러운 노랑 배경, 정확한 차이 나는 단어/문자를 표시하는 더 어두운/채도 높은 인라인 하이라이트
+     - **동일한 콘텐츠**: 중립적인 기본 에디터 배경
+4. **동기화 스크롤 및 뷰포트 잠금**:
+   - 폴더 뷰와 파일 뷰의 왼쪽/오른쪽 pane 모두 잠긴 수직 및 수평 스크롤 오프셋(`ScrollSync`) 공유
+   - 한쪽 pane을 스크롤(마우스 휠, 스크롤바 드래그, 트랙패드, 키보드)하면 반대쪽 pane도 동시에 스크롤되어 동일한 비교 영역이 항상 수평으로 정렬
+   - Diff Minimap (위치 pane): 문서 전체의 모든 diff를 색상 코딩된 틱으로 표시하여 즉시 diff로 이동, 중앙 가터의 원클릭 복사 화살표(`->`, `<-`)
 
-5. Coding Standards & Conventions
+## 5. 프로젝트 코딩 표준 및 관례
+- **라이브러리 내 0 패닉**: `compare-vfs`, `compare-core`, `compare-ai-bridge`는 I/O, 네트워크, 파싱 경로에서 `.unwrap()` 또는 `.expect()`를 절대 사용하지 않음. `Result<T, CompareError>` 사용
+- **버퍼링보다 스트리밍**: 폴더 내용 확인 시 전체 파일을 `Vec<u8>`로 읽지 않음. 항상 `tokio::io::BufReader` 기반 비동기 스트리밍 사용
+- **테스트**:
+  - `dir_diff`에 대한 단위 테스트: 한쪽만 존재하는 파일일 때 `AlignedDirRow` 플레이스홀더 생성, 타임스탬프가 다르지만 동일한 내용, CRLF vs LF 규칙 기반 동일성
+  - `text_diff`에 대한 단위 테스트: 고스트 라인 정렬 개수(왼쪽/오른쪽 시각적 라인 배열의 총 라인 길이 항상 동일)
+  - `compare-ai-bridge`에 대한 통합 테스트: 탭 상태 직렬화 및 자격 증명 마스킹 검증
 
-   - Zero Panics in Libraries: compare-vfs, compare-core, and compare-ai-bridge must NEVER use .unwrap() or .expect() on I/O, network, or parsing paths. Use Result<T, CompareError>.
-   - Streaming Over Buffering: Never read entire files into Vec<u8> during folder content checks; always use AsyncRead buffered streaming (tokio::io::BufReader).
-   - Testing:
-	   - Write unit tests for dir_diff covering 1:1 AlignedDirRow placeholder generation when files exist only on one side, identical content with different timestamps, and CRLF vs LF rules-based equality.
-	   - Write unit tests for text_diff verifying ghost-line alignment counts so Left and Right visual line arrays always have the exact same total line length.
-	   - Write integration tests for compare-ai-bridge verifying tab state serialization and credential redaction.
+## 6. 프로젝트 검증 명령 및 빌드 순서
+- **검증 명령**: Rust 파일을 생성/수정할 때마다 `cargo check --workspace`를, 로직/알고리즘 추가·변경 시 `cargo test --workspace`를 실행해 전부 통과를 확인한다(절차는 공용 문서 `.agents/agents.md`의 자체 검증 루프를 따른다). 실패 시 컴파일러/테스트 출력을 분석·수정하고 종료 코드가 0이 될 때까지 재실행한다.
 
-
-6. Cline Self-Verification & Persistent Memory Protocol (Mandatory)
-To ensure continuous improvement across tasks (inspired by recursive agent harnessing):
-    1. Context Loading: At the start of any non-trivial task, read docs/MEMORY.md (if it exists) to review past architectural decisions, crate-specific workarounds (e.g., suppaftp TLS quirks), and resolved pitfalls.
-    2. Self-Verification Loop:
-        - Every time you create or modify Rust files, you MUST run cargo check --workspace using the terminal tool before finishing your turn.
-        - Whenever logic or algorithms are added/changed, run cargo test --workspace and verify all tests pass.
-        - If cargo check or cargo test fails, analyze the compiler/test output, fix the issue, and re-run until the exit code is 0.
-    3. Experience Accumulation (docs/MEMORY.md):
-        - After completing each milestone or resolving a tricky compiler/async/protocol issue, append a concise entry to docs/MEMORY.md containing:
-            - Date & Phase/Task
-            - Architectural Decision or Fix
-            - Pitfall Avoided (so future sessions do not repeat the same mistake).
-    4. Incremental Build Order:
-        - Phase 1: compare-vfs (FileSystem trait + LocalFs + FtpsFs with Explicit/Implicit TLS).
-        - Phase 2: compare-core (text_diff with equal-length ghost-line alignment, streaming blake3 content comparison, and recursive dir_diff emitting AlignedDirRow).
-        - Phase 3: compare-ai-bridge (MCP / local HTTP JSON endpoints reading WorkspaceState and active tab diffs).
-        - Phase 4: compare-ui (Tabbed window manager, aligned folder diff view with empty placeholders, synchronized-scroll file diff viewer with color-coded diff regions, FTPS connection dialog, and AI bridge status indicator).
+### 점진적 빌드 순서
+- Phase 1: `compare-vfs` (`FileSystem` 트레이트 + `LocalFs` + `FtpsFs` Explicit/Implicit TLS)
+- Phase 2: `compare-core` (고스트 라인 동일 길이 정렬이 있는 `text_diff`, 스트리밍 blake3 내용 비교, `AlignedDirRow`를 방출하는 재귀 `dir_diff`)
+- Phase 3: `compare-ai-bridge` (MCP / 로컬 HTTP JSON 엔드포인트, `WorkspaceState`와 활성 탭 diff 읽기)
+- Phase 4: `compare-ui` (탭 창 관리자, 빈 플레이스홀더가 있는 정렬 폴더 diff 뷰, 색상 코딩 diff 영역이 있는 동기화 스크롤 파일 diff 뷰어, FTPS 연결 대화 상자, AI 브리지 상태 표시기)
 
 ---
 
-<!-- AGENT-FOUNDATION-START -->
-# AGENTS.md (AI 에이전트 엔지니어링 표준)
-
-## 1. 작업 전 핵심 원칙 (Core Principles)
-- **기반 우선 (Subtract Before You Add):** 새 코드를 작성하기 전에 불필요한 죽은 코드와 중복 검증 로직부터 제거한다.
-- **규칙의 코드화 (Encode Lessons in Structure):** 동일한 실수를 교정받았다면 이 문서에 줄을 추가하는 대신 린트 규칙, 타입 제약, 테스트 케이스로 먼저 구현한다.
-- **주석 99% 금지:** 코드를 설명하거나 임시방편을 정당화하는 주석은 금지한다. 명확한 함수명과 타입으로 의도를 표현한다.
-- **자율 진행 (Never Block on Human):** 되돌릴 수 없는 파괴적 작업(DB 삭제, 강제 푸시 등)이 아니면 질문으로 멈추지 말고 끝까지 구현·검증한 뒤 보고한다.
-
-## 2. 아키텍처 및 코드 규율
-- **경계 규율 (Boundary Discipline):** 외부 입력(API 요청, CLI 인자, 환경변수, JSON)은 진입점 경계에서 `Pydantic` 또는 타입 파서로 검증하고, 내부 비즈니스 로직(`domain/`)은 순수 함수와 엄격한 타입만 신뢰한다.
-- **땜질 금지:** `except Exception: pass`, 임의의 `time.sleep()`, `# type: ignore`로 증상을 덮지 말고 근본 원인을 해결한다.
-- **아키텍처 격리:** 코어/도메인 레이어는 UI나 인프라 레이어를 절대 역참조(import)할 수 없다.
-
-## 3. 완료 기준 및 검증 의무 (Prove It Works)
-- "작성했습니다" 또는 "컴파일됩니다"로 작업을 끝내지 않는다.
-- 모든 작업 완료 전 반드시 `powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1` (또는 `.\scripts\check.bat`)를 실행해 정적 분석·타입·아키텍처·테스트가 모두 통과함을 증명한다.
-- 기능 탐색 시 추측하지 말고 `.agents/skills/verify/feature-map.md`에 정의된 공식 명칭과 검증 절차를 따른다.
-- PR 또는 최종 보고 시 다음 **실행 증거(Artifacts)**를 함께 제시한다:
-  1. 검증 스크립트 통과 결과 요약
-  2. 실제 실행을 통해 확인한 테스트 로그, CLI/API 출력, 또는 상태 변화 요약
-<!-- AGENT-FOUNDATION-END -->
+**참고**: 공용 AI 에이전트 규율(코딩 표준, 핵심 원칙, 자체 검증·메모리 프로토콜, 완료 기준, 도구 호출 규율 전문 및 사고 이력)은 `.agents/agents.md`로 분리되어 있으며, 운영 핵심은 매 요청 시 `.clinerules`를 통해 주입됩니다. 원본 영문 사양은 `docs/agentsmd/AGENTS.md`에 보존되어 있습니다.

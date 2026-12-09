@@ -1,244 +1,138 @@
 # RustCompare
 
-Beyond Compare 스타일의 크로스플랫폼 파일/디렉터리 비교·병합 도구 (Rust).
+Beyond Compare 스타일의 크로스플랫폼 파일/디렉터리 비교·병합 도구 (Rust). 로컬 디스크와 FTPS(FTP over SSL/TLS) 서버를 넘나들며 폴더·파일을 비교하고 병합합니다.
 
-- **로컬 + FTPS**: 로컬 디스크와 FTP over SSL/TLS(Explicit/Implicit FTPS) 서버를 동일한 코드 경로로 비교
-- **스트리밍 비교**: 파일 전체를 메모리에 올리지 않고 64 KiB 청크로 스트리밍
-- **보안**: FTPS 자격 증명은 항상 마스킹(`ftps://user:***@host/path`)되어 UI/AI 브리지로 전달
+## 핵심 기능
+
+- **로컬 + FTPS 비교** — 로컬 디스크와 FTPS 서버를 하나의 가상 파일시스템 추상화로 동일하게 다룹니다. Explicit(`AUTH TLS`)/Implicit(990) 모두 지원, TLS 검증 정책 선택(엄격 CA / 자체 서명 허용), 커넥션 풀로 서버 부하 보호, 자격 증명은 항상 마스킹(`ftps://user:***@host/path`).
+- **심층 폴더 비교** — 3단계 내용 검증(메타데이터 → BLAKE3 스트리밍 해시 → 규칙 기반 정규화), 1:1 정렬 행 모델(한쪽에만 있는 항목은 반대편에 빈 플레이스홀더가 같은 행 높이로 표시), 이벤트 스트리밍 + 취소 토큰 지원.
+- **사이드바이사이드 텍스트 비교** — 고스트 라인으로 양쪽 총 행 수를 항상 맞춰 같은 내용이 같은 Y 좌표에 정렬, 인라인 하이라이트, 인코딩 자동 감지(UTF-8/UTF-16), 바이너리 라우팅, 2-way/3-way 병합.
+- **탭 기반 GUI** — 폴더 탭에서 파일 더블클릭 → 파일 탭 오픈(중복 방지, 이미 열려 있으면 포커스 이동), 좌우 동기화 스크롤, 색상 코딩 diff, 미니맵, 거터 복사 화살표.
+- **설정(테마 · 에디터 폰트 · 글자색)** — 툴바의 `⚙ 설정` 대화상자에서 다크/라이트 테마, 에디터 폰트, 본문 글자색을 즉시 적용. 변경은 자동 저장되어 다음 실행에도 유지.
+- **AI 브리지** — 활성 탭의 비교 상태를 `127.0.0.1` 전용 HTTP JSON으로 노출 (`/tabs`, `/session/active`, `/session/dir-tree`, `/session/file-diff`).
 
 ## 프로젝트 구조
 
-Cargo 워크스페이스로 구성되어 있으며, 4단계(Phase)로 개발이 진행됩니다.
+Cargo 워크스페이스 4크레이트:
 
-```text
-.
-├── Cargo.toml                      # 워크스페이스 정의
-├── agents.md                       # 아키텍처/코딩 규칙 (에이전트 지침)
-├── docs/
-│   ├── TEST_PLAN.md                # 테스트 ID 및 검증 계획
-│   ├── MEMORY.md                   # 세션별 결정 사항/교훈 기록
-│   └── plan_make/                  # 페이즈별 구현 계획서
-└── crates/
-    ├── compare-vfs/                # ✅ 완료 (Phase 1): 가상 파일시스템 (로컬 + FTPS)
-    ├── compare-core/               # ⬜ 예정 (Phase 2): diff/merge 엔진
-    ├── compare-ai-bridge/          # ⬜ 예정 (Phase 3): AI 컨텍스트 브리지 (로컬 HTTP/MCP)
-    └── compare-ui/                 # ⬜ 예정 (Phase 4): 탭 기반 GUI (egui/eframe)
-```
-
-> **현재 상태**: Phase 1(`compare-vfs`)만 구현 완료. `compare-core`, `compare-ai-bridge`는
-> 빈 플레이스홀더 크레이트이고, `compare-ui`는 자리표시자 바이너리입니다.
+| 크레이트 | 역할 |
+| :--- | :--- |
+| `compare-vfs` | 가상 파일시스템 추상화 — 로컬 디스크 + FTPS(Explicit/Implicit TLS, 커넥션 풀) |
+| `compare-core` | diff/merge 엔진 — 디렉터리 정렬 비교, 텍스트 고스트 정렬 diff, 병합 |
+| `compare-ai-bridge` | 활성 탭 상태를 노출하는 로컬 HTTP 서버 (localhost 전용) |
+| `compare-ui` | egui/eframe 탭 GUI — 폴더/파일 뷰, 설정 대화상자, AI 브리지 미러 |
 
 ## 요구 사항
 
 | 항목 | 내용 |
 | :--- | :--- |
-| Rust 툴체인 | **stable 최신 권장** (edition 2021, `jiff`/`rustls` 0.23 등 의존성 MSRV 고려) |
+| Rust 툴체인 | stable 최신 권장 (edition 2021) |
 | 네트워크 | 첫 빌드 시 crates.io 다운로드 필요 (이후 오프라인 빌드 가능) |
-| FTPS 테스트 | 외부 서버 불필요 — 인프로세스 목서버(`libunftp`)로 오프라인 실행 |
+| FTPS 테스트 | 외부 서버 불필요 — 인프로세스 목서버로 오프라인 실행 |
 
-설치 확인:
+## 빌드 · 실행 · 검증
 
-```powershell
-rustc --version   # 예: rustc 1.98.1
-cargo --version
-```
-
-## 빌드
-
-워크스페이스 루트에서 실행합니다.
-
-```powershell
-# 전체 워크스페이스 디버그 빌드
-cargo build --workspace
-
-# 릴리스 빌드 (thin LTO 적용)
-cargo build --release
-
-# 컴파일 검증만 (코드 생성 없이 빠른 확인)
-cargo check --workspace
-```
-
-빌드 산출물:
-
-| 대상 | 경로 |
+| 작업 | 명령 |
 | :--- | :--- |
-| `compare-ui` 바이너리 | `target\debug\compare-ui.exe` / `target\release\compare-ui.exe` |
-| 라이브러리 크레이트 | `target\debug\libcompare_vfs.rlib` 등 |
+| 디버그 빌드 | `cargo build --workspace` |
+| 릴리스 빌드 | `cargo build --release` |
+| GUI 실행 | `cargo run -p compare-ui` |
+| 전체 테스트 | `cargo test --workspace` |
+| 전체 검증 게이트 | `cmd /c scripts\check.bat` (fmt → clippy → check → test → ruff) |
 
-## 실행
+바이너리는 `target\debug\compare-ui.exe` (또는 `target\release\compare-ui.exe`)에 생성됩니다.
 
-### compare-ui (GUI, Phase 4 예정)
+## GUI 사용법
 
-```powershell
-cargo run -p compare-ui
-```
+### 새 비교 세션
 
-현재는 구현 전이므로 아래 메시지만 출력합니다:
+1. 툴바의 `＋ 새 비교 (Ctrl+N)` 또는 단축키로 대화상자를 엽니다.
+2. 상단의 `최근 세션` 콤보박스에서 이전에 연 세션을 고르면 좌/우 대상·규칙이 자동으로 채워집니다 (FTPS 비밀번호는 저장하지 않으므로 다시 입력). `히스토리 지우기`로 목록을 비울 수 있습니다.
+2. 왼쪽/오른쪽 각각 로컬 폴더(찾아보기) 또는 FTPS(호스트·포트·계정, Implicit TLS, 자체 서명 허용)를 지정합니다. `연결 테스트`로 FTPS 설정을 즉시 검증할 수 있습니다.
+3. `비교 시작` 클릭 시 대화상자는 닫히고 폴더 비교 탭만 열립니다. 규칙(CRLF 무시, 공백 무시, 내용 비교)도 여기서 지정합니다.
 
-```text
-RustCompare UI placeholder - GUI lands in Phase 4 (egui/eframe)
-```
+### 폴더 탭
 
-### 라이브러리 사용법 (compare-vfs)
+- 세션 생성 직후에는 비교가 실행되지 않습니다. 탭 상단의 `비교 시작` 버튼으로 실행합니다.
+- `비교 시작`을 누르면 **먼저 좌/우 파일·폴더 목록만 빠르게 수집해 표시**(메타데이터 기준 임시 상태)하고, 이어서 **내용(해시) 검증이 별도 백그라운드 단계**로 진행되며 각 행의 상태를 제자리에서 갱신합니다. `내용 비교`를 끄면 목록 단계만 실행합니다.
+- 1:1 정렬 트리로 렌더링되며, 한쪽에만 있는 항목은 반대편에 빈(해칭) 플레이스홀더가 같은 행 높이로 표시되어 좌우가 절대 어긋나지 않습니다.
+- 폴더 행 클릭으로 펼치기/접기, `동일 항목 숨기기` 필터, 요약 통계(같음/다름/왼쪽만/오른쪽만/형식 불일치/오류) 표시.
+- 파일 행 더블클릭 시 해당 쌍의 파일 탭이 열립니다(이미 열려 있으면 포커스만 이동).
+- 각 행 중앙의 `→`/`←` 화살표로 그 행(디렉터리면 하위 전체)을 반대편으로 스트리밍 복사, 상단의 `→ 오른쪽으로 동기화`/`← 왼쪽으로 동기화`로 표시 중인 전체 행을 동기화.
 
-`compare-vfs`는 완전히 사용 가능한 라이브러리입니다. `Cargo.toml`에 추가:
+### 파일 탭
 
-```toml
-[dependencies]
-compare-vfs = { path = "crates/compare-vfs" }   # 워크스페이스 내부 크레이트
-```
+- 고스트 라인 정렬로 양쪽 총 행 수가 항상 같아 같은 내용이 같은 Y 좌표에 정렬됩니다.
+- 색상 코딩 diff: 삭제=레드(왼쪽), 추가=블루/그린(오른쪽), 수정=앰버(양쪽)+인라인 하이라이트, 동일=중립.
+- 좌우 스크롤·미니맵이 하나의 오프셋을 공유해 항상 동기화되며, 미니맵 클릭/드래그로 diff 그룹 간 점프.
+- `F8`/`Shift+F8`(또는 `다음/이전` 버튼)으로 변경 그룹 탐색, 중앙 거터의 `→`/`←`로 그룹 단위 복사 후 `저장` 버튼으로 반영.
 
-#### 로컬 파일시스템 (`LocalFs`)
+### 설정 — 테마 · 에디터 폰트 · 글자색
 
-```rust
-use compare_vfs::{FileSystem, LocalFs};
-use tokio::io::AsyncReadExt;
+툴바의 `⚙ 설정` 버튼으로 설정 대화상자를 엽니다.
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let fs = LocalFs::new();
-
-    // 디렉터리 나열 (1단계 깊이, 이름 정렬, . / .. 제외)
-    for entry in fs.list_dir("C:/data").await? {
-        println!("{} {:?} {} bytes", entry.name, entry.kind, entry.size);
-    }
-
-    // 단일 엔트리 조회 (없으면 VfsError::NotFound)
-    let meta = fs.stat("C:/data/report.txt").await?;
-    println!("modified: {:?}", meta.modified);
-
-    // 파일 읽기 스트림 (64 KiB 버퍼링, 전체 로드 없음)
-    let mut stream = fs.open_read_stream("C:/data/report.txt").await?;
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await?;
-
-    Ok(())
-}
-```
-
-#### FTPS (`FtpsFs`) — Explicit / Implicit TLS
-
-```rust
-use compare_vfs::{FileSystem, FtpsConfig, FtpsFs, FtpsMode};
-use tokio::io::AsyncWriteExt;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Explicit FTPS (기본: AUTH TLS, 포트 21, 커넥션 풀 4)
-    let ftps = FtpsFs::new(FtpsConfig::new("ftp.example.com", 21, "user", "password"));
-
-    // Implicit FTPS (포트 990, 연결 즉시 TLS) + 자체 서명 인증서 허용 예:
-    // let ftps = FtpsFs::new(
-    //     FtpsConfig::new("internal.local", 990, "user", "password")
-    //         .with_mode(FtpsMode::Implicit)          // Implicit TLS
-    //         .with_allow_invalid_certs(true)         // 내부 서버용 (기본 false)
-    //         .with_tls_domain("internal.local")      // SNI/검증 도메인 (기본: host)
-    //         .with_max_connections(2),               // 동시 커넥션 상한 (기본 4)
-    // );
-
-    // 원격 디렉터리 나열 — 로컬과 동일한 FileSystem 트레잇
-    for entry in ftps.list_dir("/pub/files").await? {
-        // entry.uri는 항상 자격 증명 마스킹됨: ftps://user:***@host:21/...
-        println!("{} {:?} {} bytes [{}]", entry.name, entry.kind, entry.size, entry.uri);
-    }
-
-    // 업로드: shutdown()이 데이터 연결 종료 + 서버 완료 응답 대기를 담당 (반드시 호출)
-    let mut w = ftps.write_stream("/pub/files/hello.txt").await?;
-    w.write_all(b"hello from RustCompare").await?;
-    w.shutdown().await?;
-
-    Ok(())
-}
-```
-
-주요 `FtpsConfig` 빌더:
-
-| 빌더 | 기본값 | 설명 |
+| 항목 | 선택지 | 적용 범위 |
 | :--- | :--- | :--- |
-| `with_mode(FtpsMode)` | `Explicit` | `Explicit`(AUTH TLS, 21) / `Implicit`(990) |
-| `with_tls_domain(domain)` | `host` | TLS SNI / 인증서 검증에 쓸 도메인 |
-| `with_allow_invalid_certs(bool)` | `false` | 자체 서명/내부 인증서 허용 |
-| `with_max_connections(usize)` | `4` | 풀 최대 커넥션 수 (최소 1) |
+| 테마 | 다크 / 라이트 | GUI 전체 크롬 — 패널 배경, 거터, 미니맵, 스크롤바, 행 번호 |
+| 에디터 폰트 | egui 내장 + 시스템 설치 글꼴 자동 탐지(파싱 검증 통과분) | 파일 비교 본문 (모노스페이스) |
+| 글자색 | 프리셋 4색 + 색상 선택기 | 파일 비교 본문 텍스트 |
 
-- **경로 규칙**: `LocalFs`는 OS 네이티브 경로(`C:\data`, `/home/user`), `FtpsFs`는 서버 절대 경로(`/pub/files`).
-- **에러 처리**: 라이브러리는 I/O·네트워크 경로에서 절대 panic하지 않으며, 모든 실패는
-  `VfsError`(`Io`/`Ftp`/`Tls`/`NotFound`/`InvalidPath`/`Cancelled`/`LeaseConsumed`)로 반환됩니다.
+- 변경 즉시 하단 미리보기에 반영되고, `확인`을 누르면 실행 중인 GUI에 즉시 적용 + 자동 저장. `취소`(또는 창 닫기)는 변경을 버립니다.
+- 설정 파일은 `%APPDATA%\RustCompare\settings.json` (Windows) / `~/.config/rustcompare/settings.json` (그 외)에 저장되며, 파일 부재·손상 시 안전하게 기본값(다크 테마)으로 복구됩니다.
+- diff 의미 색상(레드/블루/앰버/고스트 회색)과 선택 강조색은 테마와 무관하게 고정되어 어떤 테마에서도 판독성이 유지됩니다.
+
+### 단축키
+
+| 키 | 동작 |
+| :--- | :--- |
+| `Ctrl+N` | 새 비교 세션 대화상자 |
+| `Ctrl+W` | 현재 탭 닫기 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 다음/이전 탭 |
+| `F8` / `Shift+F8` | 다음/이전 변경 그룹 |
+
+## AI 브리지 HTTP 엔드포인트 (compare-ai-bridge)
+
+바인딩은 컴파일 타임에 `127.0.0.1`로 고정되어 외부 노출이 불가능하고, 모든 응답의 URI는 자격 증명이 마스킹됩니다. 페이징 공통 파라미터: `?page=0&size=100` (기본 100, 최대 500 — AI 컨텍스트 윈도우 보호).
+
+| 엔드포인트 | 설명 |
+| :--- | :--- |
+| `GET /health` | 서버 상태·버전 |
+| `GET /tabs` | 열린 탭 목록 + 활성 탭 ID |
+| `GET /session/active` | 활성 탭의 좌/우 URI, 모드, 요약 통계 |
+| `GET /session/dir-tree` | 폴더 탭의 정렬 행 (`?filter=all\|identical\|missing\|differing`) |
+| `GET /session/file-diff` | 파일 탭의 diff hunk 목록 |
+
+기본 포트는 `49152`이며 점유 시 최대 10개 다음 포트를 자동 프로브합니다. GUI 하단 상태바에 실제 주소가 표시됩니다.
 
 ## 테스트
 
-```powershell
-# 전체 워크스페이스
-cargo test --workspace
+| 크레이트 | 커버 항목 |
+| :--- | :--- |
+| `compare-vfs` | VFS-01~05 — 로컬 FS, Explicit/Implicit FTPS, TLS 정책, 풀 동시성 |
+| `compare-core` | DIR-01~04(1:1 정렬/타임스탬프/동크기 다른내용/CRLF 규칙), TXT-01~03(고스트 정렬/인라인/인코딩), MRG-01 |
+| `compare-ai-bridge` | AI-01~04 — 탭 조회, 페이징, 자격 증명 마스킹, localhost 바인딩 |
+| `compare-ui` | UI-01~04 — 탭 중복 방지, 색상 패밀리, 스크롤 동기화, 거터 복사 + 설정(테마/폰트/글자색) 단위 테스트 |
 
-# compare-vfs만 (단위 12 + 통합 9 = 21개, 전체 약 1.5초)
-cargo test -p compare-vfs
+FTPS 통합 테스트는 인프로세스 목서버(자체 서명 인증서 포함)를 띄우므로 외부 FTP 서버나 네트워크 없이 실행됩니다.
 
-# 개별 통합 테스트 파일 실행
-cargo test -p compare-vfs --test vfs05_pool_concurrency
-
-# 특정 테스트 함수만
-cargo test -p compare-vfs --lib
-```
-
-FTPS 통합 테스트는 인프로세스 목서버(자체 서명 인증서 포함)를 띄우므로
-**외부 FTP 서버나 네트워크 없이** 실행됩니다.
-
-### 테스트 파일 구성 (Phase 1 — TEST_PLAN 기준)
-
-| 파일 | 커버 항목 | 내용 |
-| :--- | :--- | :--- |
-| `tests/vfs01_local.rs` | VFS-01 | 로컬 FS 나열·메타데이터·64 KiB 스트리밍 (4개) |
-| `tests/vfs02_explicit_ftps.rs` | VFS-02, VFS-04 | Explicit FTPS + TLS 정책(strict vs self-signed) (3개) |
-| `tests/vfs03_implicit_ftps.rs` | VFS-03 | Implicit FTPS(포트 990) 즉시 TLS (1개) |
-| `tests/vfs05_pool_concurrency.rs` | VFS-05 | 풀 동시성: 50개 동시 읽기, 커넥션 수 상한 검증 (1개) |
-
-### 테스트 환경변수 (빠른 반복/진단용)
-
-| 변수 | 기본값 | 설명 |
-| :--- | :--- | :--- |
-| `VFS05_REQUESTS` | `50` | vfs05 동시 읽기 요청 수 |
-| `VFS05_TASK_TIMEOUT_SECS` | `20` | 요청당 워치독(초) — 대기 시 panic으로 즉시 실패 (hang 방지) |
-| `VFS_MOCK_TRACE` | ON | 목서버 명령 단위 와이어 추적(stderr) — `0`으로 침묵 |
-| `VFS_CLIENT_TRACE` | OFF | 클라이언트 단계 추적(풀 acquire/park, RETR, EOF 등) — `1`로 활성화 |
-
-예시 (PowerShell):
-
-```powershell
-# 요청 수를 줄여 빠르게 실행
-$env:VFS05_REQUESTS = "10"
-cargo test -p compare-vfs --test vfs05_pool_concurrency
-
-# 스톨 진단: 클라이언트 + 목서버 양방향 추적
-$env:VFS_CLIENT_TRACE = "1"
-cargo test -p compare-vfs --test vfs05_pool_concurrency
-Remove-Item Env:VFS_CLIENT_TRACE; Remove-Item Env:VFS05_REQUESTS
-```
-
-## 코드 품질 도구
-
-```powershell
-cargo fmt --all                          # 포맷
-cargo clippy --workspace --all-targets   # 린트 (경고 확인)
-cargo clippy -p compare-vfs --all-targets
-```
+빠른 반복/진단용 환경변수: `VFS05_REQUESTS`(동시 읽기 수, 기본 50), `VFS05_TASK_TIMEOUT_SECS`(요청당 워치독, 기본 20), `VFS_MOCK_TRACE`(목서버 와이어 추적, 기본 ON), `VFS_CLIENT_TRACE`(클라이언트 추적, 기본 OFF).
 
 ## 문제 해결
 
-- **테스트가 hang처럼 보임**: `VFS05_TASK_TIMEOUT_SECS` 워치독이 있어 기본 20초 내에
-  경로와 함께 실패합니다. 더 빠른 반복이 필요하면 `VFS05_REQUESTS`를 낮추세요.
-- **자체 서명 인증서 서버에 연결 실패**: `FtpsConfig::with_allow_invalid_certs(true)` 사용.
-- **목서버 관련 이슈**(인증서 파일을 FTP 루트에 두면 안 됨 등): `docs/MEMORY.md`의 pitfalls 참고.
+- **테스트가 hang처럼 보임**: `VFS05_TASK_TIMEOUT_SECS` 워치독이 있어 기본 20초 내에 경로와 함께 실패합니다. 더 빠른 반복이 필요하면 `VFS05_REQUESTS`를 낮추세요.
+- **자체 서명 인증서 서버에 연결 실패**: 새 세션 대화상자에서 `자체 서명 허용`을 켜세요.
+- **GUI 한글/글꼴이 깨져 보임**: `⚙ 설정`에서 에디터 폰트를 시스템 설치 글꼴(예: 맑은 고딕 계열)로 지정하세요. UI 크롬 한글은 시스템 폰트 폴백으로 자동 렌더링됩니다.
+- **설정이 초기화됨**: 설정 파일이 손상되었거나 삭제된 경우입니다 — 안전하게 기본값으로 복구된 것이며, 다시 `⚙ 설정`에서 지정하면 저장됩니다.
 
 ## 참고 문서
 
 | 문서 | 내용 |
 | :--- | :--- |
-| [`agents.md`](agents.md) | 아키텍처 규칙, 코딩 표준, 페이즈별 구현 지침 |
-| [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md) | 테스트 ID(VFS/DIR/TXT/AI/UI)와 검증 시나리오 |
-| [`docs/MEMORY.md`](docs/MEMORY.md) | 세션별 아키텍처 결정, 해결된 pitfalls 기록 |
-| [`docs/plan_make/`](docs/plan_make/) | 페이즈별 상세 구현 계획서 |
+| `agents.md` | 아키텍처 규칙, 코딩 표준 |
+| `docs/TEST_PLAN.md` | 테스트 ID(VFS/DIR/TXT/AI/UI)와 검증 시나리오 |
+| `docs/MEMORY.md` | 세션별 아키텍처 결정, 해결된 pitfalls 기록 |
+| `scripts/check.ps1` | 전체 검증 게이트 스크립트 (fmt/clippy/check/test/ruff) |
 
 ## 라이선스
 
 MIT
-
