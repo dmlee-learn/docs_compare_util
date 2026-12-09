@@ -1,17 +1,21 @@
 # TEST_PLAN.md - RustCompare Verification & Test Suite
 
-> **Status (2026-11-28):** Phase 1 (compare-vfs) **and** Phase 2 (compare-core) complete.
-> VFS-01..05 implemented in `crates/compare-vfs/tests/` (vfs01_local, vfs02_explicit_ftps
-> incl. VFS-04 TLS policy, vfs03_implicit_ftps, vfs05_pool_concurrency). DIR-01..04,
-> TXT-01..03 plus MRG-01 implemented in `crates/compare-core/tests/` (dir01_alignment,
+> **Status (2026-12-01):** All four phases complete — Phase 1 (compare-vfs), Phase 2
+> (compare-core), Phase 3 (compare-ai-bridge) and Phase 4 (compare-ui). Every test ID below
+> is implemented: VFS-01..05 in `crates/compare-vfs/tests/` (vfs01_local, vfs02_explicit_ftps
+> incl. VFS-04 TLS policy, vfs03_implicit_ftps, vfs05_pool_concurrency); DIR-01..04,
+> TXT-01..03 and MRG-01 in `crates/compare-core/tests/` (dir01_alignment,
 > dir02_timestamp_content, dir03_same_meta_diff_content, dir04_crlf_rules,
 > dir05_cancellation, merge01_sync_actions, txt01_ghost_alignment, txt02_inline_highlight,
-> txt03_encoding_binary). **82 tests green / 0 failures** via `cargo test --workspace`
-> (compare-vfs 21 = 12 unit + 9 integration; compare-core 61 = 38 unit + 23 integration);
-> `cargo check --workspace`, `cargo test --workspace` and `cargo clippy --workspace`
-> all exit 0 (clippy: 0 warnings). DoD greps clean: no `unwrap()`/`expect()` and no
-> direct `std::fs` calls in compare-core production code.
-> Next phase: compare-ai-bridge per §4.C/§5 testing rules.
+> txt03_encoding_binary); AI-01..04 in `crates/compare-ai-bridge/tests/` (bridge_http);
+> UI-01..04 in `crates/compare-ui/tests/` (ui_state). **120 tests green / 0 failures** via
+> `cargo test --workspace` (compare-vfs 21 = 12 unit + 9 integration; compare-core 61 =
+> 38 unit + 23 integration; compare-ai-bridge 15 = 9 unit + 6 integration; compare-ui 23 =
+> 19 unit + 4 integration; doc-tests 0); `cargo check --workspace`, `cargo test --workspace`
+> and `cargo clippy --workspace --all-targets -- -D warnings` all exit 0 (clippy: 0 warnings).
+> DoD greps clean: no `unwrap()`/`expect()` and no direct `std::fs` calls in production code
+> of compare-vfs/compare-core/compare-ai-bridge. Full gate: `scripts/check.ps1` (6 stages
+> incl. fmt/ruff) exit 0.
 
 
 ## 1. Test Pyramid & Strategy
@@ -30,7 +34,7 @@
 | **VFS-01** | Local FS Listing & Streaming | Temp dir with nested files & symlinks | Accurate metadata (`size`, `modified`) and 64KB chunk streaming without loading full file into RAM. |
 | **VFS-02** | Explicit FTPS (`AUTH TLS`) | Local mock FTPS server with self-signed cert | Successful TLS handshake, directory listing, and passive (`EPSV`/`PASV`) file stream read. |
 | **VFS-03** | Implicit FTPS (Port 990) | Local mock Implicit FTPS server | Immediate TLS connection on connect and successful file download/upload stream. |
-| **VFS-04** | TLS Certificate Validation | Self-signed cert with `strict_tls = true` vs `false` | Rejects untrusted cert when `strict_tls = true`; succeeds when `false`. |
+| **VFS-04** | TLS Certificate Validation | Self-signed cert with `FtpsConfig::with_allow_invalid_certs(false)` vs `true` | Rejects untrusted cert when `false` (default); succeeds when `true`. |
 | **VFS-05** | Connection Pool Concurrency | 50 concurrent file read requests with pool limit = 3 | Semaphore caps active FTP connections to `<= 3`; zero `421 Too many connections` errors. |
 
 ---
@@ -46,6 +50,7 @@
 | **TXT-01** | Ghost Line 1:1 Alignment Invariant | Left has 10 lines, Right inserts 3 lines in middle & deletes 2 at end | `left_visual_lines.len() == right_visual_lines.len()` (exact equal length); opposite sides contain `GhostLine` placeholders. |
 | **TXT-02** | Inline Character Diff Highlighting | Left: `let x = 10;`, Right: `let x = 20;` | Marked as `Modified` (Yellow/Amber family) with inline diff spans isolating `"10"` vs `"20"`. |
 | **TXT-03** | Encoding Fallback & Binary Detection | UTF-8, UTF-16LE, and `.bin` (null-byte) files | Text files decode cleanly; binary files automatically route to `BinaryDiff` without UTF-8 panic. |
+| **MRG-01** | 2-Way SyncAction Planning & Application | Trees with `Modified` / `LeftOnly` (+subtree) / `RightOnly` entries | `plan_sync` emits copies + delete per `SyncDirection`; after `apply_sync`, re-comparison yields all rows `Identical` (subtree content copied, right-only deleted). |
 
 ---
 
@@ -53,8 +58,8 @@
 
 | Test ID | Scenario | Input / Setup | Expected Result |
 | :--- | :--- | :--- | :--- |
-| **AI-01** | Active Tab & Open Tabs Query | Open 1 folder tab + 2 file tabs; focus file tab #2 | `GET /tabs` returns all 3 tabs and marks file tab #2 as `is_active: true`. |
-| **AI-02** | Diff Hunk Extraction & Pagination | Active file tab with 5,000 diff hunks | `GET /session/file-diff?limit=50&offset=0` returns structured hunks with context lines without OOM/timeout. |
+| **AI-01** | Active Tab & Open Tabs Query | Open 1 folder tab + 2 file tabs; focus file tab #2 | `GET /tabs` returns all 3 tabs and top-level `active_tab_id` points to file tab #2 (per-tab entries carry `kind`, redacted URIs and summary counters). |
+| **AI-02** | Diff Hunk Extraction & Pagination | Active file tab with 5,000 diff hunks | `GET /session/file-diff?page=0&size=50` returns a paged slice (`page`, `page_size`, `total_hunks`) of structured hunks with context lines without OOM/timeout (`size` clamped to 1..=500). |
 | **AI-03** | Credential Redaction Security | Active session connected to `ftps://admin:secret123@10.0.0.5/app` | AI JSON payload masks password as `ftps://admin:***@10.0.0.5/app`. Raw password never appears in response. |
 | **AI-04** | Localhost-Only Binding | Start `compare-ai-bridge` server | Socket binds strictly to `127.0.0.1`; external network interfaces cannot connect. |
 
