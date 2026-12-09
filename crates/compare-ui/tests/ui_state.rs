@@ -13,7 +13,7 @@
 
 use compare_core::{ChangeType, CompareRules, TextDiffOptions};
 
-use compare_ui::colors::{line_pair_colors, GHOST_BG};
+use compare_ui::colors::{ghost_colors, line_pair_colors, ThemeKind};
 use compare_ui::state::{local_side, FilePair, SyncedScroll, Vec2, WorkspaceController};
 use compare_ui::viewmodel::{copy_group, FileDiffModel};
 
@@ -55,17 +55,26 @@ fn ui01_file_tab_dedup_focuses_existing() {
 /// UI-02: color families (agents.md §4.D.3).
 #[test]
 fn ui02_color_families() {
-    let equal = line_pair_colors(ChangeType::Equal);
-    let deleted = line_pair_colors(ChangeType::Deleted);
-    let inserted = line_pair_colors(ChangeType::Inserted);
-    let modified = line_pair_colors(ChangeType::Modified);
+    let light_theme_pure_backgrounds = line_pair_colors(ChangeType::Equal, ThemeKind::Light);
+    let light_luminance = 0.299 * f32::from(light_theme_pure_backgrounds.left_bg.r)
+        + 0.587 * f32::from(light_theme_pure_backgrounds.left_bg.g)
+        + 0.114 * f32::from(light_theme_pure_backgrounds.left_bg.b);
+    assert!(
+        light_luminance >= 128.0,
+        "light theme identical background must be pastel"
+    );
+    let dark_ghost = ghost_colors(ThemeKind::Dark).0;
+    let equal = line_pair_colors(ChangeType::Equal, ThemeKind::Dark);
+    let deleted = line_pair_colors(ChangeType::Deleted, ThemeKind::Dark);
+    let inserted = line_pair_colors(ChangeType::Inserted, ThemeKind::Dark);
+    let modified = line_pair_colors(ChangeType::Modified, ThemeKind::Dark);
 
     // Deleted content exists ONLY on the left: warm red there, grey ghost right.
     assert!(deleted.left_bg.r > deleted.left_bg.g && deleted.left_bg.r > deleted.left_bg.b);
-    assert_eq!(deleted.right_bg, GHOST_BG);
+    assert_eq!(deleted.right_bg, dark_ghost);
 
     // Inserted content exists ONLY on the right: grey ghost left, cool blue/green right.
-    assert_eq!(inserted.left_bg, GHOST_BG);
+    assert_eq!(inserted.left_bg, dark_ghost);
     assert!(inserted.right_bg.b > inserted.right_bg.r || inserted.right_bg.g > inserted.right_bg.r);
 
     // Modified: amber tint on BOTH sides.

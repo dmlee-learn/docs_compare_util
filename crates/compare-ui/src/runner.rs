@@ -119,11 +119,19 @@ impl SessionRunner {
         });
     }
 
-    /// Starts the folder comparison of `tab_id`: rows stream in as
+    /// Starts one folder pass of `tab_id`: rows stream in as
     /// [`UiEvent::FolderRow`]s and exactly one [`UiEvent::FolderFinished`]
-    /// terminates the session (single forwarder task — the engine channel
-    /// has exactly one consumer).
-    pub fn compare_folder(&self, tab_id: String, folder: &FolderTabState) -> CancellationToken {
+    /// terminates the pass (single forwarder task — the engine channel
+    /// has exactly one consumer). `compare_content == false` runs the fast
+    /// metadata listing pass; `true` runs content verification. The app
+    /// chains them: listing first (rows appear immediately), then verify
+    /// updates the same rows in place.
+    pub fn compare_folder(
+        &self,
+        tab_id: String,
+        folder: &FolderTabState,
+        compare_content: bool,
+    ) -> CancellationToken {
         let cancel = CancellationToken::new();
         let task = FolderTask {
             tab_id,
@@ -131,7 +139,7 @@ impl SessionRunner {
             right: folder.right.clone(),
             options: DirDiffOptions {
                 rules: folder.rules,
-                compare_content: folder.compare_content,
+                compare_content,
             },
             cancel: cancel.clone(),
             events: self.events.clone(),

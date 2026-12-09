@@ -5,7 +5,10 @@
 
 use egui::{Align2, Color32, Pos2, Rect, Rounding, Sense, Ui, Vec2};
 
-use crate::colors::{line_pair_colors, to_egui, GHOST_BG, GHOST_HATCH, PANEL_BG, TEXT, TEXT_MUTED};
+use crate::colors::{
+    contrasting_text, ghost_colors, line_pair_colors, to_egui, EditorPalette,
+    CURRENT_GROUP_OVERLAY, MINIMAP_TICK,
+};
 use crate::state::{FileTabState, RunStatus, SyncedScroll, TabId};
 use crate::widgets;
 
@@ -37,7 +40,12 @@ pub enum FileViewAction {
 
 /// Renders one file comparison tab (UI-02 colors, UI-03 shared scroll,
 /// UI-04 gutter copy arrows); returns the user's actions.
-pub fn show(ui: &mut Ui, tab_id: &TabId, file: &mut FileTabState) -> Vec<FileViewAction> {
+pub fn show(
+    ui: &mut Ui,
+    tab_id: &TabId,
+    file: &mut FileTabState,
+    palette: &EditorPalette,
+) -> Vec<FileViewAction> {
     let mut actions = Vec::new();
 
     ui.horizontal(|ui| {
@@ -130,8 +138,17 @@ pub fn show(ui: &mut Ui, tab_id: &TabId, file: &mut FileTabState) -> Vec<FileVie
         Pos2::new(body.max.x, body.min.y + body_h - 10.0),
     );
 
-    paint_panes(ui, &painter, tab_id, file, pane_l, pane_r, offset);
-    paint_gutter_arrows(ui, &painter, tab_id, file, gutter, offset, &mut actions);
+    paint_panes(ui, &painter, tab_id, file, pane_l, pane_r, offset, palette);
+    paint_gutter_arrows(
+        ui,
+        &painter,
+        tab_id,
+        file,
+        gutter,
+        offset,
+        &mut actions,
+        palette,
+    );
     paint_minimap(
         ui,
         &painter,
@@ -140,13 +157,22 @@ pub fn show(ui: &mut Ui, tab_id: &TabId, file: &mut FileTabState) -> Vec<FileVie
         file.model.lines.len(),
         &mut file.scroll,
         tab_id,
+        palette,
     );
 
     let track = Rect::from_min_max(
         Pos2::new(body.min.x, body.max.y - 9.0),
         Pos2::new(minimap.min.x - 2.0, body.max.y),
     );
-    let dx = horizontal_scrollbar(ui, tab_id.as_str(), track, offset.x, content_w, pane_w);
+    let dx = horizontal_scrollbar(
+        ui,
+        tab_id.as_str(),
+        track,
+        offset.x,
+        content_w,
+        pane_w,
+        palette,
+    );
     if dx != 0.0 {
         file.scroll.scroll_by(crate::state::Vec2::new(dx, 0.0));
     }
@@ -157,7 +183,7 @@ pub fn show(ui: &mut Ui, tab_id: &TabId, file: &mut FileTabState) -> Vec<FileVie
     );
     ui.allocate_rect(status, Sense::hover());
     let status_painter = ui.painter_at(status);
-    status_painter.rect_filled(status, 0.0, to_egui(PANEL_BG));
+    status_painter.rect_filled(status, 0.0, to_egui(palette.panel_bg));
     status_painter.text(
         Pos2::new(status.min.x + 8.0, status.center().y),
         Align2::LEFT_CENTER,
@@ -168,7 +194,7 @@ pub fn show(ui: &mut Ui, tab_id: &TabId, file: &mut FileTabState) -> Vec<FileVie
             file.scroll.offset.y
         ),
         egui::FontId::monospace(11.0),
-        to_egui(TEXT_MUTED),
+        to_egui(palette.text_muted),
     );
     actions
 }
@@ -184,12 +210,14 @@ fn paint_panes(
     pane_l: Rect,
     pane_r: Rect,
     offset: crate::state::Vec2,
+    palette: &EditorPalette,
 ) {
-    painter.rect_filled(pane_l, 0.0, to_egui(PANEL_BG));
-    painter.rect_filled(pane_r, 0.0, to_egui(PANEL_BG));
+    painter.rect_filled(pane_l, 0.0, to_egui(palette.panel_bg));
+    painter.rect_filled(pane_r, 0.0, to_egui(palette.panel_bg));
     let total = file.model.lines.len();
     let first = (offset.y / LINE_H).floor().max(0.0) as usize;
     let last = (((offset.y + pane_l.height()) / LINE_H).ceil() as usize).min(total);
+    let (ghost_bg, ghost_hatch) = ghost_colors(palette.theme);
     for i in first..last {
         let y = pane_l.min.y + i as f32 * LINE_H - offset.y;
         let row_l = Rect::from_min_max(
@@ -201,7 +229,7 @@ fn paint_panes(
             Pos2::new(pane_r.max.x, y + LINE_H),
         );
         let line = &file.model.lines[i];
-        let colors = line_pair_colors(line.change);
+        let colors = line_pair_colors(line.change, palette.theme);
         match line.left.as_ref() {
             Some(view) => paint_line(
                 painter,
@@ -214,8 +242,9 @@ fn paint_panes(
                 to_egui(colors.inline),
                 i,
                 tab_id,
+                palette,
             ),
-            None => widgets::paint_hatch(painter, row_l, to_egui(GHOST_BG), to_egui(GHOST_HATCH)),
+            None => widgets::paint_hatch(painter, row_l, to_egui(ghost_bg), to_egui(ghost_hatch)),
         }
         match line.right.as_ref() {
             Some(view) => paint_line(
@@ -229,8 +258,9 @@ fn paint_panes(
                 to_egui(colors.inline),
                 i,
                 tab_id,
+                palette,
             ),
-            None => widgets::paint_hatch(painter, row_r, to_egui(GHOST_BG), to_egui(GHOST_HATCH)),
+            None => widgets::paint_hatch(painter, row_r, to_egui(ghost_bg), to_egui(ghost_hatch)),
         }
     }
     // Current-group overlay (navigation target highlight).
@@ -242,11 +272,7 @@ fn paint_panes(
                 Pos2::new(pane_l.min.x, y0.max(pane_l.min.y)),
                 Pos2::new(pane_r.max.x, y1.min(pane_l.max.y)),
             );
-            painter.rect_filled(
-                overlay,
-                0.0,
-                Color32::from_rgba_premultiplied(90, 160, 255, 22),
-            );
+            painter.rect_filled(overlay, 0.0, to_egui(CURRENT_GROUP_OVERLAY));
         }
     }
 }
@@ -262,8 +288,9 @@ fn paint_gutter_arrows(
     gutter: Rect,
     offset: crate::state::Vec2,
     actions: &mut Vec<FileViewAction>,
+    palette: &EditorPalette,
 ) {
-    painter.rect_filled(gutter, 0.0, to_egui(PANEL_BG));
+    painter.rect_filled(gutter, 0.0, to_egui(palette.panel_bg));
     let first = (offset.y / LINE_H).floor().max(0.0) as usize;
     let last =
         (((offset.y + gutter.height()) / LINE_H).ceil() as usize).min(file.model.lines.len());
@@ -280,13 +307,13 @@ fn paint_gutter_arrows(
             let mid = gutter.center().x;
             let to_left = Rect::from_min_max(row.min, Pos2::new(mid - 2.0, row.max.y));
             let to_right = Rect::from_min_max(Pos2::new(mid + 2.0, row.min.y), row.max);
-            if arrow_button(ui, painter, to_right, "→") {
+            if arrow_button(ui, painter, to_right, "→", palette) {
                 actions.push(FileViewAction::CopyGroup {
                     group: group_index,
                     to_right: true,
                 });
             }
-            if arrow_button(ui, painter, to_left, "←") {
+            if arrow_button(ui, painter, to_left, "←", palette) {
                 actions.push(FileViewAction::CopyGroup {
                     group: group_index,
                     to_right: false,
@@ -322,6 +349,7 @@ fn paint_line(
     inline_bg: Color32,
     _row_index: usize,
     _tab_id: &TabId,
+    palette: &EditorPalette,
 ) {
     painter.rect_filled(row, 0.0, bg);
     // Line number.
@@ -333,7 +361,7 @@ fn paint_line(
         Align2::RIGHT_CENTER,
         format!("{}", view.line_number),
         egui::FontId::monospace(11.0),
-        to_egui(TEXT_MUTED),
+        to_egui(palette.text_muted),
     );
     let (text, spans) = crate::viewmodel::expand_tabs_with_spans(&view.text, inline, TABSTOP);
     let text_x = row.left() + LINE_NUM_W - scroll_x;
@@ -352,7 +380,7 @@ fn paint_line(
         Align2::LEFT_CENTER,
         &text,
         egui::FontId::monospace(FONT_SIZE),
-        to_egui(TEXT),
+        to_egui(palette.text),
     );
 }
 
@@ -364,6 +392,7 @@ fn char_width_hint(_ui: &egui::Ui) -> f32 {
 
 /// Paints the diff minimap: colored ticks for every changed group + click/
 /// drag jump (location pane).
+#[allow(clippy::too_many_arguments)]
 fn paint_minimap(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -372,8 +401,9 @@ fn paint_minimap(
     total_lines: usize,
     scroll: &mut SyncedScroll,
     tab_id: &TabId,
+    palette: &EditorPalette,
 ) {
-    painter.rect_filled(rect, 0.0, to_egui(PANEL_BG));
+    painter.rect_filled(rect, 0.0, to_egui(palette.panel_bg));
     if total_lines == 0 {
         return;
     }
@@ -392,7 +422,12 @@ fn paint_minimap(
     painter.rect_filled(
         vp_rect,
         1.0,
-        Color32::from_rgba_premultiplied(70, 78, 92, 160),
+        Color32::from_rgba_premultiplied(
+            palette.scroll_thumb.r,
+            palette.scroll_thumb.g,
+            palette.scroll_thumb.b,
+            160,
+        ),
     );
 
     for group in groups {
@@ -401,7 +436,7 @@ fn paint_minimap(
             (group.end as f32 / total_lines as f32).max(start_frac + 1.0 / total_lines as f32);
         let y0 = track.top() + track.height() * start_frac;
         let y1 = track.top() + track.height() * end_frac;
-        let color = Color32::from_rgb(200, 160, 60);
+        let color = to_egui(MINIMAP_TICK);
         let tick = Rect::from_min_max(
             Pos2::new(track.left(), y0),
             Pos2::new(track.right(), y1.max(y0 + 1.5)),
@@ -432,6 +467,7 @@ fn horizontal_scrollbar(
     offset: f32,
     content: f32,
     viewport: f32,
+    palette: &EditorPalette,
 ) -> f32 {
     let max_offset = (content - viewport).max(0.0);
     if max_offset <= 0.0 || content <= 0.0 {
@@ -456,13 +492,19 @@ fn horizontal_scrollbar(
         delta = response.drag_delta().x * (max_offset / scrollable);
     }
     let painter = ui.painter();
-    painter.rect_filled(track, 2.0, Color32::from_rgb(24, 26, 30));
-    painter.rect_filled(thumb, 3.0, Color32::from_rgb(86, 92, 104));
+    painter.rect_filled(track, 2.0, to_egui(palette.scroll_track));
+    painter.rect_filled(thumb, 3.0, to_egui(palette.scroll_thumb));
     delta
 }
 
 /// A tiny click target painted as text.
-fn arrow_button(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, label: &str) -> bool {
+fn arrow_button(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    palette: &EditorPalette,
+) -> bool {
     let response = ui.interact(
         rect,
         egui::Id::new(("file-arrow", rect.min.x as i32, rect.min.y as i32)),
@@ -473,9 +515,9 @@ fn arrow_button(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, label: &str)
         rect,
         4.0,
         if hover {
-            Color32::from_rgb(70, 76, 88)
+            to_egui(palette.row_hover)
         } else {
-            Color32::from_rgb(48, 52, 60)
+            to_egui(palette.arrow_bg)
         },
     );
     painter.text(
@@ -483,7 +525,7 @@ fn arrow_button(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, label: &str)
         Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(13.0),
-        Color32::WHITE,
+        to_egui(contrasting_text(palette.arrow_bg)),
     );
     response.clicked()
 }

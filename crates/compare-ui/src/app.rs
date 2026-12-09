@@ -14,8 +14,11 @@ use crate::bridge_link::BridgeLink;
 use crate::dialogs::{NewSessionDialog, SessionRequest};
 use crate::file_view::FileViewAction;
 use crate::folder_view::FolderViewAction;
+use crate::history::RecentSessions;
 use crate::runner::{SessionRunner, UiEvent};
-use crate::state::{FilePair, RunStatus, TabContent, TabId, WorkspaceController};
+use crate::settings::UiSettings;
+use crate::settings_dialog::SettingsDialog;
+use crate::state::{FilePair, FolderPhase, RunStatus, SideFs, TabContent, TabId, WorkspaceController};
 
 /// How long a toast/status flash stays visible.
 const TOAST_TTL_SECS: f32 = 6.0;
@@ -42,12 +45,23 @@ pub struct RustCompareApp {
     next_request: u64,
     /// Transient status-line message with its expiry instant.
     toast: Option<(String, Instant)>,
+    /// Look-&-feel preferences (theme, editor font, editor text color).
+    settings: UiSettings,
+    /// Recently used comparison sessions (persisted, credentials stripped).
+    history: RecentSessions,
+    /// Settings dialog (draft editor for [`Self::settings`]).
+    settings_dialog: SettingsDialog,
+    /// Last settings snapshot applied to egui — change detection so the
+    /// font pipeline is not rebuilt every frame.
+    applied_settings: Option<UiSettings>,
 }
 
 impl RustCompareApp {
     /// Called from `lib.rs::run` inside the eframe app creator closure.
     pub fn new(cc: &eframe::CreationContext<'_>, handle: tokio::runtime::Handle) -> Self {
-        install_korean_font(&cc.egui_ctx);
+        let settings = UiSettings::load();
+        settings.apply_visuals(&cc.egui_ctx);
+        settings.install_fonts(&cc.egui_ctx);
         let (runner, events) = SessionRunner::new(handle.clone());
         let bridge = BridgeLink::spawn(&handle, DEFAULT_PORT);
         Self {
@@ -60,6 +74,10 @@ impl RustCompareApp {
             pending: None,
             next_request: 0,
             toast: None,
+            settings_dialog: SettingsDialog::new(),
+            applied_settings: Some(settings.clone()),
+            history: RecentSessions::load(),
+            settings,
         }
     }
 }
@@ -101,7 +119,7 @@ impl RustCompareApp {
                     if let Some(TabContent::Folder(folder)) =
                         self.ws.tab_mut(&tab_id).map(|t| &mut t.content)
                     {
-                        folder.rows.push(row);
+                        folder.upsert_row(row);
                     }
                 }
                 UiEvent::FolderFinished {
@@ -109,23 +127,23 @@ impl RustCompareApp {
                     summary,
                     error,
                 } => {
-                    let done = error.is_none();
+                    let mut verify_started = false;
                     if let Some(TabContent::Folder(folder)) =
                         self.ws.tab_mut(&tab_id).map(|t| &mut t.content)
                     {
-                        folder.status = if done {
-                            RunStatus::Done
-                        } else {
-                            RunStatus::Failed
-                        };
-                        folder.error = error;
                         folder.summary = summary;
-                        folder.cancel = None;
+                        verify_started = folder.on_pass_finished(error.as_deref());
+                        if verify_started {
+                            let cancel = self.runner.compare_folder(tab_id.clone(), folder, true);
+                            folder.cancel = Some(cancel);
+                        }
                     }
-                    let message = if done {
-                        format!("폴더 비교 완료: {}행", summary.total_rows)
-                    } else {
+                    let message = if verify_started {
+                        "목록 수집 완료 — 내용 비교 진행 중…".to_string()
+                    } else if error.is_some() {
                         "폴더 비교 실패".to_string()
+                    } else {
+                        format!("폴더 비교 완료: {}행", summary.total_rows)
                     };
                     self.toast = Some((message, toast_expiry()));
                 }
@@ -151,8 +169,9 @@ impl RustCompareApp {
                         self.ws.tab_mut(&tab_id).map(|t| &mut t.content)
                     {
                         file.status = RunStatus::Failed;
-                        file.error = Some(error);
+                        file.error = Some(error.clone());
                     }
+                    self.toast = Some((format!("파일 로드 실패: {error}"), toast_expiry()));
                 }
                 UiEvent::FileSaved {
                     tab_id,
@@ -185,7 +204,7 @@ impl RustCompareApp {
                 } => match error {
                     None => {
                         self.toast = Some((format!("동기화 완료: {applied}항목"), toast_expiry()));
-                        self.start_folder_compare(&tab_id);
+                        self.start_folder_listing(&tab_id);
                     }
                     Some(message) => {
                         self.toast = Some((format!("동기화 실패: {message}"), toast_expiry()));
@@ -196,8 +215,9 @@ impl RustCompareApp {
         mutated
     }
 
-    /// A new folder session materialized both sides: open its tab and kick
-    /// off the first comparison.
+    /// A new folder session materialized both sides: open its comparison
+    /// tab in the idle state and immediately load the folder listing so
+    /// the user sees the file tree right away without an extra click.
     fn on_folder_session_ready(
         &mut self,
         request_id: u64,
@@ -222,16 +242,22 @@ impl RustCompareApp {
         if let Some(message) = error {
             folder.status = RunStatus::Failed;
             folder.error = Some(message);
-            return;
+        } else {
+            // Immediately start the listing pass so the tree appears without
+            // requiring an extra click on the tab toolbar button.
+            self.start_folder_listing(&tab_id);
         }
-        folder.status = RunStatus::Running;
-        let cancel = self.runner.compare_folder(tab_id, folder);
-        folder.cancel = Some(cancel);
     }
 
     /// Hands a confirmed dialog request to the runner; parked as pending
-    /// until both sides materialize (FolderSessionReady).
+    /// until both sides materialize (FolderSessionReady). The confirmed
+    /// pair is remembered in the recent-session history (credentials
+    /// stripped, saved best-effort).
     fn start_new_session(&mut self, request: SessionRequest) {
+        self.history.record(&request);
+        if let Err(error) = self.history.save() {
+            tracing::warn!("히스토리 저장 실패: {error}");
+        }
         self.next_request += 1;
         let request_id = self.next_request;
         let title = format!("{} ↔ {}", request.left.describe(), request.right.describe());
@@ -245,25 +271,50 @@ impl RustCompareApp {
             .open_folder_session(request_id, &request.left, &request.right);
     }
 
-    /// (Re-)starts the folder comparison of one tab.
-    fn start_folder_compare(&mut self, tab_id: &str) {
+    /// Starts the folder listing pass only (metadata, no content
+    /// verification). Rows appear immediately; content comparison is NOT
+    /// run unless the user explicitly presses "내용 비교 시작".
+    fn start_folder_listing(&mut self, tab_id: &str) {
         let Some(TabContent::Folder(folder)) = self.ws.tab_mut(tab_id).map(|t| &mut t.content)
         else {
             return;
         };
         folder.status = RunStatus::Running;
+        folder.phase = FolderPhase::Listing;
         folder.error = None;
         folder.rows.clear();
         folder.summary = DirDiffSummary::default();
+        folder.progress = (0, String::new());
         folder.selected = None;
-        let cancel = self.runner.compare_folder(tab_id.to_string(), folder);
+        let cancel = self
+            .runner
+            .compare_folder(tab_id.to_string(), folder, false);
+        folder.cancel = Some(cancel);
+    }
+
+    /// Starts content verification on rows already listed. Requires a
+    /// previous listing pass; does nothing if no rows exist.
+    fn start_content_verify(&mut self, tab_id: &str) {
+        let Some(TabContent::Folder(folder)) = self.ws.tab_mut(tab_id).map(|t| &mut t.content)
+        else {
+            return;
+        };
+        if folder.rows.is_empty() {
+            return;
+        }
+        folder.status = RunStatus::Running;
+        folder.phase = FolderPhase::Verifying;
+        folder.error = None;
+        folder.progress = (0, String::new());
+        let cancel = self.runner.compare_folder(tab_id.to_string(), folder, true);
         folder.cancel = Some(cancel);
     }
 
     /// Applies one folder-view action emitted by `folder_view::show`.
     fn handle_folder_action(&mut self, tab_id: &TabId, action: FolderViewAction) {
         match action {
-            FolderViewAction::StartCompare => self.start_folder_compare(tab_id),
+            FolderViewAction::LoadListing => self.start_folder_listing(tab_id),
+            FolderViewAction::StartVerify => self.start_content_verify(tab_id),
             FolderViewAction::Cancel => {
                 if let Some(TabContent::Folder(folder)) =
                     self.ws.tab_mut(tab_id).map(|t| &mut t.content)
@@ -276,7 +327,7 @@ impl RustCompareApp {
             FolderViewAction::ToggleHideIdentical
             | FolderViewAction::ToggleCompareContent
             | FolderViewAction::ToggleIgnoreCrlf
-            | FolderViewAction::ToggleIgnoreWhitespace => self.start_folder_compare(tab_id),
+            | FolderViewAction::ToggleIgnoreWhitespace => self.start_folder_listing(tab_id),
             FolderViewAction::OpenFilePair {
                 left_path,
                 right_path,
@@ -288,6 +339,24 @@ impl RustCompareApp {
                 to_right,
             } => {
                 self.copy_folder_row(tab_id, relative_path, to_right);
+            }
+            FolderViewAction::CompareFilePair {
+                left_path,
+                right_path,
+            } => {
+                self.open_file_tab_from_row(tab_id, left_path, right_path);
+            }
+            FolderViewAction::CompareInline {
+                left_path,
+                right_path,
+            } => {
+                self.convert_and_load_file(tab_id, left_path, right_path);
+            }
+            FolderViewAction::CompareFolder {
+                left_path,
+                right_path,
+            } => {
+                self.open_folder_tab_from_row(tab_id, left_path, right_path);
             }
             FolderViewAction::Sync { to_right } => self.sync_folder_tab(tab_id, to_right),
         }
@@ -370,6 +439,76 @@ impl RustCompareApp {
         }
     }
 
+    /// Opens a new folder-comparison tab for the subdirectory at the given
+    /// left/right paths, then immediately starts the listing pass.
+    fn open_folder_tab_from_row(
+        &mut self,
+        folder_tab_id: &TabId,
+        left_path: String,
+        right_path: String,
+    ) {
+        let (left, right, rules, compare_content) = {
+            let Some(TabContent::Folder(folder)) = self.ws.tab(folder_tab_id).map(|t| &t.content)
+            else {
+                return;
+            };
+            (
+                folder.left.clone(),
+                folder.right.clone(),
+                folder.rules,
+                folder.compare_content,
+            )
+        };
+        let left = SideFs {
+            fs: left.fs,
+            root: left_path.clone(),
+            display_uri: left_path.clone(),
+        };
+        let right = SideFs {
+            fs: right.fs,
+            root: right_path.clone(),
+            display_uri: right_path.clone(),
+        };
+        let title = format!(
+            "{} ↔ {}",
+            left_path.rsplit(['/', '\\']).next().unwrap_or(&left_path),
+            right_path.rsplit(['/', '\\']).next().unwrap_or(&right_path)
+        );
+        let tab_id = self.ws.open_folder_tab(title, left, right, rules, compare_content);
+        self.start_folder_listing(&tab_id);
+    }
+
+    /// Converts the current folder tab into a file-comparison tab for the
+    /// given pair and starts loading both texts (no new tab created).
+    fn convert_and_load_file(
+        &mut self,
+        folder_tab_id: &TabId,
+        left_path: String,
+        right_path: String,
+    ) {
+        let (left, right, rules) = {
+            let Some(TabContent::Folder(folder)) = self.ws.tab(folder_tab_id).map(|t| &t.content)
+            else {
+                return;
+            };
+            (folder.left.clone(), folder.right.clone(), folder.rules)
+        };
+        let pair = FilePair {
+            left_path,
+            right_path,
+        };
+        let converted = self.ws.convert_folder_tab_to_file(
+            folder_tab_id,
+            pair.clone(),
+            left.clone(),
+            right.clone(),
+            rules,
+        );
+        if converted {
+            self.runner.load_file(folder_tab_id.to_string(), pair, &left, &right);
+        }
+    }
+
     /// Applies one file-view action emitted by `file_view::show`.
     fn handle_file_action(&mut self, tab_id: &TabId, action: FileViewAction) {
         match action {
@@ -416,38 +555,37 @@ impl RustCompareApp {
     }
 
     /// Global keyboard shortcuts (Ctrl+N/W/Tab, F8 navigation).
+    /// Shortcut bindings are read from [`UiSettings`] so users can change them.
     /// Returns whether any shortcut fired.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> bool {
-        let (ctrl_n, ctrl_w, ctrl_tab, ctrl_shift_tab, next, prev) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::N) && i.modifiers.ctrl,
-                i.key_pressed(egui::Key::W) && i.modifiers.ctrl,
-                i.key_pressed(egui::Key::Tab) && i.modifiers.ctrl && !i.modifiers.shift,
-                i.key_pressed(egui::Key::Tab) && i.modifiers.ctrl && i.modifiers.shift,
-                i.key_pressed(egui::Key::F8) && !i.modifiers.shift,
-                i.key_pressed(egui::Key::F8) && i.modifiers.shift,
-            )
-        });
+        let input = ctx.input(|i| i.clone());
+        let shortcuts = &self.settings.shortcuts;
         let mut fired = false;
-        if ctrl_n {
+
+        if shortcuts.get("new_session").is_some_and(|s| s.matches(&input)) {
             self.new_session.open();
             fired = true;
         }
-        if ctrl_w {
+        if shortcuts.get("close_tab").is_some_and(|s| s.matches(&input)) {
             self.ws.close_active();
             fired = true;
         }
-        if ctrl_tab {
+        if shortcuts.get("next_tab").is_some_and(|s| s.matches(&input)) {
             self.ws.cycle_tab(1);
             fired = true;
         }
-        if ctrl_shift_tab {
+        if shortcuts.get("prev_tab").is_some_and(|s| s.matches(&input)) {
             self.ws.cycle_tab(-1);
             fired = true;
         }
-        if next || prev {
+        if shortcuts.get("next_diff").is_some_and(|s| s.matches(&input))
+            || shortcuts.get("prev_diff").is_some_and(|s| s.matches(&input))
+        {
             if let Some(TabContent::File(file)) = self.ws.active_tab_mut().map(|t| &mut t.content) {
-                if let Some(row) = file.step_group(next) {
+                let forward = shortcuts
+                    .get("next_diff")
+                    .is_some_and(|s| s.matches(&input));
+                if let Some(row) = file.step_group(forward) {
                     file.scroll.center_on(row as f32 * crate::file_view::LINE_H);
                     fired = true;
                 }
@@ -472,6 +610,10 @@ impl RustCompareApp {
                 "AI 브리지: 127.0.0.1:{} (GET /tabs · /session/active)",
                 self.bridge_port
             ));
+            ui.separator();
+            if ui.button("⚙ 설정").clicked() {
+                self.settings_dialog.open(&self.settings);
+            }
         });
     }
 
@@ -527,6 +669,17 @@ impl eframe::App for RustCompareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut mutated = self.pump_events();
 
+        // Look-&-feel: persist and re-apply only when settings actually
+        // changed (the font pipeline must not be rebuilt every frame).
+        if self.applied_settings.as_ref() != Some(&self.settings) {
+            if let Err(error) = self.settings.save() {
+                tracing::warn!("설정 저장 실패: {error}");
+            }
+            self.settings.apply_visuals(ctx);
+            self.settings.install_fonts(ctx);
+            self.applied_settings = Some(self.settings.clone());
+        }
+
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.show_toolbar(ui));
         let mut tabs_changed = false;
         egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
@@ -544,15 +697,16 @@ impl eframe::App for RustCompareApp {
             };
             let mut folder_actions: Vec<(TabId, FolderViewAction)> = Vec::new();
             let mut file_actions: Vec<(TabId, FileViewAction)> = Vec::new();
+            let palette = self.settings.palette();
             if let Some(tab) = self.ws.tab_mut(&tab_id) {
                 match &mut tab.content {
                     TabContent::Folder(folder) => {
-                        for action in crate::folder_view::show(ui, &tab_id, folder) {
+                        for action in crate::folder_view::show(ui, folder, &palette) {
                             folder_actions.push((tab_id.clone(), action));
                         }
                     }
                     TabContent::File(file) => {
-                        for action in crate::file_view::show(ui, &tab_id, file) {
+                        for action in crate::file_view::show(ui, &tab_id, file, &palette) {
                             file_actions.push((tab_id.clone(), action));
                         }
                     }
@@ -568,9 +722,24 @@ impl eframe::App for RustCompareApp {
             }
         });
 
-        if let Some(request) = self.new_session.show(ctx) {
+        if let Some(request) = self.new_session.show(ctx, self.history.entries()) {
             mutated = true;
             self.start_new_session(request);
+        }
+        if self.new_session.take_history_clear() {
+            mutated = true;
+            self.history.clear();
+            if let Err(error) = self.history.save() {
+                tracing::warn!("히스토리 저장 실패: {error}");
+            }
+            self.toast = Some((
+                "최근 세션 히스토리를 비웠습니다".to_string(),
+                toast_expiry(),
+            ));
+        }
+        if let Some(new_settings) = self.settings_dialog.show(ctx) {
+            mutated = true;
+            self.settings = new_settings;
         }
         if let Some((generation, config)) = self.new_session.take_probe_request() {
             mutated = true;
@@ -582,35 +751,4 @@ impl eframe::App for RustCompareApp {
             self.publish_bridge();
         }
     }
-}
-/// Installs a Korean-capable font (Windows: Malgun Gothic) as a fallback
-/// so UI strings render on any locale; failures degrade gracefully to the
-/// default fonts.
-fn install_korean_font(ctx: &egui::Context) {
-    const CANDIDATES: &[&str] = &[
-        "C:\\Windows\\Fonts\\malgun.ttf",
-        "C:\\Windows\\Fonts\\gulim.ttc",
-        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
-    ];
-    for path in CANDIDATES {
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            "korean_fallback".to_owned(),
-            egui::FontData::from_owned(bytes),
-        );
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .push("korean_fallback".to_owned());
-        }
-        ctx.set_fonts(fonts);
-        tracing::info!("Korean fallback font installed from {path}");
-        return;
-    }
-    tracing::warn!("no Korean fallback font found; CJK strings may render as boxes");
 }

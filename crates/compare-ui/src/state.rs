@@ -7,6 +7,7 @@
 //! [`WorkspaceController`] so tab invariants (dedup, focus, ordering) hold
 //! regardless of which widget triggered the change.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use compare_core::{
@@ -31,6 +32,20 @@ pub enum RunStatus {
     Done,
     /// Finished with an error (`error` holds a user-presentable message).
     Failed,
+}
+
+/// Two-stage flow of a folder comparison (agents.md multi-tier pipeline):
+/// the listing pass fills the tree immediately with metadata statuses, the
+/// content-verification pass then re-verifies rows in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderPhase {
+    /// Not running (before the first pass or after the final one).
+    #[default]
+    Idle,
+    /// 1단계: 좌우 트리 목록 수집 중 — 파일 내용은 읽지 않는다.
+    Listing,
+    /// 2단계: 내용(해시) 검증 중 — 1단계 목록을 제자리 갱신한다.
+    Verifying,
 }
 
 /// A resolved side of a comparison: which backend + path to address.
@@ -136,6 +151,8 @@ pub struct FolderTabState {
     pub rules: CompareRules,
     pub compare_content: bool,
     pub status: RunStatus,
+    /// Two-stage flow stage (목록 수집 → 내용 검증).
+    pub phase: FolderPhase,
     pub rows: Vec<AlignedDirRow>,
     pub summary: DirDiffSummary,
     /// Last progress event: (completed rows, current relative path).
@@ -144,10 +161,15 @@ pub struct FolderTabState {
     /// "동일 파일 숨기기" display filter (rows are kept; only rendering is
     /// filtered).
     pub hide_identical: bool,
+    /// 파일/폴더 이름 검색어 (부분 일치, 미사용 시 전체 표시).
+    pub search: String,
     /// Cancellation token of the running comparison, if any.
     pub cancel: Option<CancellationToken>,
     /// Index of the selected row in DISPLAY space (`None` = no selection).
     pub selected: Option<usize>,
+    /// Relative paths of directories the user expanded (the tree view
+    /// starts fully collapsed).
+    expanded: HashSet<String>,
 }
 
 impl FolderTabState {
@@ -158,13 +180,16 @@ impl FolderTabState {
             rules,
             compare_content,
             status: RunStatus::Idle,
+            phase: FolderPhase::Idle,
             rows: Vec::new(),
             summary: DirDiffSummary::default(),
             progress: (0, String::new()),
             error: None,
             hide_identical: false,
+            search: String::new(),
             cancel: None,
             selected: None,
+            expanded: HashSet::new(),
         }
     }
 
@@ -184,6 +209,152 @@ impl FolderTabState {
         self.rows = rows;
         self.summary = summary;
     }
+
+    /// Inserts a streamed row or replaces the row with the same relative
+    /// path in place. The listing pass appends new rows; the verification
+    /// pass re-emits the same aligned paths with content-verified statuses,
+    /// so row order and the expanded-directory set survive the second pass.
+    pub fn upsert_row(&mut self, row: AlignedDirRow) {
+        if let Some(slot) = self
+            .rows
+            .iter_mut()
+            .find(|existing| existing.relative_path == row.relative_path)
+        {
+            *slot = row;
+        } else {
+            self.rows.push(row);
+        }
+    }
+
+    /// Folds one comparison pass finishing into the state; returns `true`
+    /// when the content-verification pass must start right now (the listing
+    /// pass finished cleanly with content comparison enabled).
+    pub fn on_pass_finished(&mut self, error: Option<&str>) -> bool {
+        self.cancel = None;
+        let failed = error.is_some();
+        if !failed && self.phase == FolderPhase::Listing && self.compare_content {
+            self.phase = FolderPhase::Verifying;
+            self.status = RunStatus::Running;
+            return true;
+        }
+        self.phase = FolderPhase::Idle;
+        self.status = if failed {
+            RunStatus::Failed
+        } else {
+            RunStatus::Done
+        };
+        self.error = error.map(str::to_string);
+        false
+    }
+
+    /// Toggles the expanded state of one directory row (tree view).
+    pub fn toggle_expanded(&mut self, relative_path: &str) {
+        if !self.expanded.remove(relative_path) {
+            self.expanded.insert(relative_path.to_string());
+        }
+    }
+
+    /// Whether a directory row is currently expanded.
+    pub fn is_expanded(&self, relative_path: &str) -> bool {
+        self.expanded.contains(relative_path)
+    }
+
+    /// Rows to render in the collapsible folder tree, in DFS pre-order
+    /// (parents immediately before their children, siblings by name).
+    ///
+    /// A row is visible when ① it survives the `hide_identical` filter and
+    /// ② every ancestor directory present in `rows` is expanded; ancestors
+    /// missing from `rows` are transparent (rows stream in children-first,
+    /// so parents briefly lag behind their children). Directory rows
+    /// aggregate their whole subtree, so an identical directory can never
+    /// hide a non-identical descendant — the filter never orphans a row.
+    pub fn visible_rows(&self) -> Vec<FolderDisplayRow> {
+        let by_path: HashMap<&str, &AlignedDirRow> = self
+            .rows
+            .iter()
+            .map(|row| (row.relative_path.as_str(), row))
+            .collect();
+        let mut parents: HashSet<&str> = HashSet::new();
+        for row in &self.rows {
+            parents.insert(parent_of(&row.relative_path));
+        }
+        let mut items: Vec<&AlignedDirRow> = self.rows.iter().collect();
+        items.sort_by(|a, b| a.relative_path.split('/').cmp(b.relative_path.split('/')));
+        let mut out = Vec::new();
+        for row in items {
+            if self.hide_identical && row.status == compare_core::DirRowStatus::Identical {
+                continue;
+            }
+            if !self.search.is_empty()
+                && !row
+                    .relative_path
+                    .to_ascii_lowercase()
+                    .contains(&self.search.to_ascii_lowercase())
+            {
+                continue;
+            }
+            let (visible, depth) = tree_visibility(&row.relative_path, &by_path, &self.expanded);
+            if !visible {
+                continue;
+            }
+            out.push(FolderDisplayRow {
+                row: row.clone(),
+                depth,
+                is_dir: is_dir_row(row),
+                has_children: parents.contains(row.relative_path.as_str()),
+                expanded: self.expanded.contains(row.relative_path.as_str()),
+            });
+        }
+        out
+    }
+}
+
+/// One rendered entry of the collapsible folder tree.
+pub struct FolderDisplayRow {
+    /// The aligned row pair (both sides, `None` = missing side).
+    pub row: AlignedDirRow,
+    /// Number of ancestor directories rendered above this row.
+    pub depth: usize,
+    /// Either side is a directory: clicking the row toggles expansion and
+    /// double-click never opens a file tab.
+    pub is_dir: bool,
+    /// Descendant rows exist (`dir_diff` never descends into one-sided
+    /// directories, so one-sided rows are childless leaves).
+    pub has_children: bool,
+    /// Whether the directory is currently expanded (dirs only).
+    pub expanded: bool,
+}
+
+/// Parent path of a `/`-separated relative path (root children → `""`).
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// Whether the row is a directory on either side (⇒ tree node).
+fn is_dir_row(row: &AlignedDirRow) -> bool {
+    let is_dir = |entry: Option<&compare_vfs::FileEntry>| matches!(entry, Some(e) if e.kind == compare_vfs::EntryKind::Directory);
+    is_dir(row.left.as_ref()) || is_dir(row.right.as_ref())
+}
+
+/// `(visible, depth)` of one row: ancestors present in `by_path` must be
+/// expanded; missing ones are transparent. Depth counts present ancestors.
+fn tree_visibility(
+    path: &str,
+    by_path: &HashMap<&str, &AlignedDirRow>,
+    expanded: &HashSet<String>,
+) -> (bool, usize) {
+    let mut depth = 0usize;
+    let mut ancestor = parent_of(path);
+    while !ancestor.is_empty() {
+        if by_path.contains_key(ancestor) {
+            if !expanded.contains(ancestor) {
+                return (false, depth);
+            }
+            depth += 1;
+        }
+        ancestor = parent_of(ancestor);
+    }
+    (true, depth)
 }
 
 /// A left/right file pair addressed by a folder tab (the file-tab dedup
@@ -490,6 +661,41 @@ impl WorkspaceController {
         true
     }
 
+    /// Converts the focused folder-comparison tab into a file-comparison tab
+    /// for the given pair, keeping the same tab id (no new tab created).
+    /// Returns `false` when the tab is not a folder tab or not found.
+    pub fn convert_folder_tab_to_file(
+        &mut self,
+        tab_id: &str,
+        pair: FilePair,
+        left: SideFs,
+        right: SideFs,
+        rules: CompareRules,
+    ) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return false;
+        };
+        let matches_folder = matches!(&tab.content, TabContent::Folder(_));
+        if !matches_folder {
+            return false;
+        }
+        let title = format!(
+            "{} ↔ {}",
+            file_name_of(&pair.left_path),
+            file_name_of(&pair.right_path)
+        );
+        tab.title = title;
+        tab.content = TabContent::File(FileTabState::new(
+            pair,
+            left,
+            right,
+            Some(tab_id.to_string()),
+            rules,
+        ));
+        self.active = Some(tab_id.to_string());
+        true
+    }
+
     /// Closes the focused tab (`Ctrl+W`); `true` when one was closed.
     pub fn close_active(&mut self) -> bool {
         match self.active.clone() {
@@ -660,5 +866,277 @@ mod tests {
             "diff recalculated: no groups left"
         );
         assert!(!file.copy_group(0, true), "no group 0 anymore");
+    }
+
+    use compare_core::DirRowStatus;
+
+    fn dir_entry(name: &str) -> compare_vfs::FileEntry {
+        compare_vfs::FileEntry {
+            name: name.to_string(),
+            uri: format!("dir://{name}"),
+            kind: compare_vfs::EntryKind::Directory,
+            size: 0,
+            modified: None,
+        }
+    }
+
+    fn file_entry(name: &str, size: u64) -> compare_vfs::FileEntry {
+        compare_vfs::FileEntry {
+            name: name.to_string(),
+            uri: format!("file://{name}"),
+            kind: compare_vfs::EntryKind::File,
+            size,
+            modified: None,
+        }
+    }
+
+    fn aligned_row(
+        rel: &str,
+        left: Option<compare_vfs::FileEntry>,
+        right: Option<compare_vfs::FileEntry>,
+        status: DirRowStatus,
+    ) -> AlignedDirRow {
+        AlignedDirRow {
+            relative_path: rel.to_string(),
+            left,
+            right,
+            status,
+        }
+    }
+
+    fn folder_with_rows(rows: Vec<AlignedDirRow>) -> FolderTabState {
+        let (l, r) = local_pair();
+        let mut folder = FolderTabState::new(l, r, CompareRules::default(), true);
+        folder.rows = rows;
+        folder
+    }
+
+    fn visible_paths(folder: &FolderTabState) -> Vec<String> {
+        folder
+            .visible_rows()
+            .iter()
+            .map(|item| item.row.relative_path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn tree_starts_collapsed_and_toggle_reveals_children() {
+        let mut folder = folder_with_rows(vec![
+            aligned_row(
+                "a/b.txt",
+                Some(file_entry("b.txt", 3)),
+                Some(file_entry("b.txt", 4)),
+                DirRowStatus::Modified,
+            ),
+            aligned_row(
+                "a",
+                Some(dir_entry("a")),
+                Some(dir_entry("a")),
+                DirRowStatus::Modified,
+            ),
+            aligned_row(
+                "z.txt",
+                Some(file_entry("z.txt", 1)),
+                Some(file_entry("z.txt", 1)),
+                DirRowStatus::Identical,
+            ),
+        ]);
+        let visible = folder.visible_rows();
+        assert_eq!(visible.len(), 2, "collapsed 'a' hides its children");
+        assert_eq!(visible[0].row.relative_path, "a");
+        assert!(visible[0].is_dir);
+        assert!(visible[0].has_children);
+        assert!(!visible[0].expanded);
+        assert_eq!(visible[0].depth, 0);
+        assert_eq!(visible[1].row.relative_path, "z.txt");
+
+        folder.toggle_expanded("a");
+        let visible = folder.visible_rows();
+        let paths: Vec<&str> = visible
+            .iter()
+            .map(|d| d.row.relative_path.as_str())
+            .collect();
+        assert_eq!(paths, ["a", "a/b.txt", "z.txt"]);
+        assert!(visible[0].expanded);
+        assert!(!visible[1].is_dir);
+        assert_eq!(visible[1].depth, 1, "child renders one level deeper");
+
+        folder.toggle_expanded("a");
+        assert_eq!(folder.visible_rows().len(), 2, "toggling again collapses");
+    }
+
+    #[test]
+    fn tree_orders_parents_before_children_with_sorted_siblings() {
+        let mut folder = folder_with_rows(vec![
+            aligned_row(
+                "a/z.txt",
+                Some(file_entry("z.txt", 1)),
+                Some(file_entry("z.txt", 1)),
+                DirRowStatus::Identical,
+            ),
+            aligned_row(
+                "a/b/x.txt",
+                Some(file_entry("x.txt", 1)),
+                Some(file_entry("x.txt", 1)),
+                DirRowStatus::Identical,
+            ),
+            aligned_row(
+                "a/b",
+                Some(dir_entry("b")),
+                Some(dir_entry("b")),
+                DirRowStatus::Identical,
+            ),
+            aligned_row(
+                "a",
+                Some(dir_entry("a")),
+                Some(dir_entry("a")),
+                DirRowStatus::Modified,
+            ),
+            aligned_row(
+                "b.txt",
+                Some(file_entry("b.txt", 1)),
+                Some(file_entry("b.txt", 1)),
+                DirRowStatus::Identical,
+            ),
+        ]);
+        folder.toggle_expanded("a");
+        folder.toggle_expanded("a/b");
+        assert_eq!(
+            visible_paths(&folder),
+            ["a", "a/b", "a/b/x.txt", "a/z.txt", "b.txt"],
+            "DFS pre-order: parents immediately before children, siblings by name"
+        );
+        let visible = folder.visible_rows();
+        assert_eq!(visible[2].depth, 2, "a/b/x.txt");
+        assert_eq!(visible[3].depth, 1, "a/z.txt");
+        assert_eq!(visible[4].depth, 0, "b.txt");
+    }
+
+    #[test]
+    fn hide_identical_hides_identical_subtrees() {
+        let mut folder = folder_with_rows(vec![
+            aligned_row(
+                "same/keep.txt",
+                Some(file_entry("keep.txt", 1)),
+                Some(file_entry("keep.txt", 1)),
+                DirRowStatus::Identical,
+            ),
+            aligned_row(
+                "same",
+                Some(dir_entry("same")),
+                Some(dir_entry("same")),
+                DirRowStatus::Identical,
+            ),
+            aligned_row(
+                "diff/same.txt",
+                Some(file_entry("same.txt", 1)),
+                Some(file_entry("same.txt", 1)),
+                DirRowStatus::Identical,
+            ),
+            aligned_row(
+                "diff/hot.txt",
+                Some(file_entry("hot.txt", 1)),
+                Some(file_entry("hot.txt", 2)),
+                DirRowStatus::Modified,
+            ),
+            aligned_row(
+                "diff",
+                Some(dir_entry("diff")),
+                Some(dir_entry("diff")),
+                DirRowStatus::Modified,
+            ),
+        ]);
+        folder.hide_identical = true;
+        assert_eq!(
+            visible_paths(&folder),
+            ["diff"],
+            "identical dirs vanish with their identical children"
+        );
+        folder.toggle_expanded("diff");
+        assert_eq!(visible_paths(&folder), ["diff", "diff/hot.txt"]);
+    }
+
+    #[test]
+    fn upsert_row_replaces_in_place_and_appends_new() {
+        let mut folder = folder_with_rows(vec![aligned_row(
+            "a.txt",
+            Some(file_entry("a.txt", 1)),
+            Some(file_entry("a.txt", 1)),
+            DirRowStatus::Modified,
+        )]);
+        folder.upsert_row(aligned_row(
+            "a.txt",
+            Some(file_entry("a.txt", 1)),
+            Some(file_entry("a.txt", 1)),
+            DirRowStatus::Identical,
+        ));
+        assert_eq!(folder.rows.len(), 1, "same path must replace, not append");
+        assert_eq!(folder.rows[0].status, DirRowStatus::Identical);
+
+        folder.upsert_row(aligned_row(
+            "b.txt",
+            Some(file_entry("b.txt", 2)),
+            None,
+            DirRowStatus::LeftOnly,
+        ));
+        assert_eq!(folder.rows.len(), 2, "new path appends");
+        assert_eq!(folder.rows[1].relative_path, "b.txt");
+    }
+
+    #[test]
+    fn listing_pass_chains_into_verify_then_finishes() {
+        let mut folder = folder_with_rows(vec![]);
+        folder.status = RunStatus::Running;
+        folder.phase = FolderPhase::Listing;
+        assert!(
+            folder.on_pass_finished(None),
+            "listing + content compare must chain into the verify pass"
+        );
+        assert_eq!(folder.phase, FolderPhase::Verifying);
+        assert_eq!(folder.status, RunStatus::Running);
+        assert!(
+            !folder.on_pass_finished(None),
+            "verify pass finish is final"
+        );
+        assert_eq!(folder.status, RunStatus::Done);
+        assert_eq!(folder.phase, FolderPhase::Idle);
+    }
+
+    #[test]
+    fn metadata_only_listing_pass_is_final() {
+        let mut folder = folder_with_rows(vec![]);
+        folder.compare_content = false;
+        folder.phase = FolderPhase::Listing;
+        assert!(!folder.on_pass_finished(None));
+        assert_eq!(folder.status, RunStatus::Done);
+        assert_eq!(folder.phase, FolderPhase::Idle);
+    }
+
+    #[test]
+    fn failed_pass_never_chains_and_keeps_message() {
+        let mut folder = folder_with_rows(vec![]);
+        folder.phase = FolderPhase::Listing;
+        assert!(!folder.on_pass_finished(Some("boom")));
+        assert_eq!(folder.status, RunStatus::Failed);
+        assert_eq!(folder.error.as_deref(), Some("boom"));
+        assert_eq!(folder.phase, FolderPhase::Idle);
+    }
+
+    #[test]
+    fn one_sided_directories_are_childless_leaves() {
+        let folder = folder_with_rows(vec![aligned_row(
+            "only-left",
+            Some(dir_entry("only-left")),
+            None,
+            DirRowStatus::LeftOnly,
+        )]);
+        let visible = folder.visible_rows();
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].is_dir);
+        assert!(
+            !visible[0].has_children,
+            "dir_diff never descends into one-sided dirs"
+        );
+        assert_eq!(visible[0].depth, 0);
     }
 }

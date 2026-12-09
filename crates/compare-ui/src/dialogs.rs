@@ -6,16 +6,21 @@
 use egui::{Color32, RichText, Ui};
 
 use compare_core::CompareRules;
+use serde::{Deserialize, Serialize};
+
+use crate::history::HistoryEntry;
 
 /// Which backend one comparison side uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SideKind {
+    #[default]
     Local,
     Ftps,
 }
 
 /// Editable configuration of one comparison side.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SideConfig {
     pub kind: SideKind,
     /// Local directory, or remote absolute path (`/srv/data`).
@@ -26,6 +31,12 @@ pub struct SideConfig {
     pub password: String,
     pub implicit_tls: bool,
     pub allow_invalid_certs: bool,
+}
+
+impl Default for SideConfig {
+    fn default() -> Self {
+        Self::local_default()
+    }
 }
 
 impl SideConfig {
@@ -101,6 +112,10 @@ pub struct NewSessionDialog {
     probe_running: bool,
     /// Queued "연결 테스트" request, drained by the app each frame.
     pending_probe: Option<(u64, SideConfig)>,
+    /// Queued "히스토리 지우기" request, drained by the app each frame.
+    pending_history_clear: bool,
+    /// Label of the most recently picked history entry (combo box text).
+    history_selected: Option<String>,
 }
 
 impl Default for NewSessionDialog {
@@ -121,6 +136,8 @@ impl NewSessionDialog {
             probe: None,
             probe_running: false,
             pending_probe: None,
+            pending_history_clear: false,
+            history_selected: None,
         }
     }
 
@@ -147,14 +164,24 @@ impl NewSessionDialog {
     }
 
     /// Renders the dialog; returns `Some(SessionRequest)` when confirmed.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<SessionRequest> {
+    /// Confirming or cancelling closes the dialog within the same frame.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        history: &[HistoryEntry],
+    ) -> Option<SessionRequest> {
         let mut request: Option<SessionRequest> = None;
+        let mut user_closed = false;
         let mut open = self.open;
         egui::Window::new("새 비교 세션")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
+                if !history.is_empty() {
+                    self.history_picker(ui, history);
+                    ui.separator();
+                }
                 ui.label("왼쪽 / 오른쪽 비교 대상을 지정하세요 (로컬 폴더 또는 FTPS).");
                 ui.separator();
                 egui::Grid::new("session-grid")
@@ -204,24 +231,21 @@ impl NewSessionDialog {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let valid = self.left.is_complete() && self.right.is_complete();
-                    if ui
-                        .add_enabled(valid, egui::Button::new("비교 시작"))
-                        .clicked()
-                    {
+                    if ui.add_enabled(valid, egui::Button::new("열기")).clicked() {
                         request = Some(SessionRequest {
                             left: self.left.clone(),
                             right: self.right.clone(),
                             rules: self.rules,
                             compare_content: self.compare_content,
                         });
-                        self.open = false;
+                        user_closed = true;
                     }
                     if ui.button("취소").clicked() {
-                        self.open = false;
+                        user_closed = true;
                     }
                 });
             });
-        self.open = open;
+        self.open = open && !user_closed;
         request
     }
 
@@ -318,15 +342,51 @@ impl NewSessionDialog {
         });
     }
 
+    /// "최근 세션" picker: refills both sides, rules and the content flag
+    /// from the chosen entry (FTPS passwords stay empty — re-enter them).
+    fn history_picker(&mut self, ui: &mut Ui, history: &[HistoryEntry]) {
+        ui.horizontal(|ui| {
+            let selected = self
+                .history_selected
+                .clone()
+                .unwrap_or_else(|| "선택…".to_string());
+            egui::ComboBox::from_label("최근 세션")
+                .selected_text(selected)
+                .width(340.0)
+                .show_ui(ui, |ui| {
+                    for entry in history {
+                        let label = entry.label();
+                        if ui.selectable_label(false, &label).clicked() {
+                            self.left = entry.left.clone();
+                            self.right = entry.right.clone();
+                            self.rules = entry.rules;
+                            self.compare_content = entry.compare_content;
+                            self.generation += 1;
+                            self.probe = None;
+                            self.history_selected = Some(label);
+                        }
+                    }
+                });
+            if ui.small_button("히스토리 지우기").clicked() {
+                self.pending_history_clear = true;
+            }
+        });
+    }
+
     /// Pops the queued FTPS probe request (drained by the app each frame).
     pub fn take_probe_request(&mut self) -> Option<(u64, SideConfig)> {
         self.pending_probe.take()
+    }
+
+    /// Pops the "히스토리 지우기" request (drained by the app each frame).
+    pub fn take_history_clear(&mut self) -> bool {
+        std::mem::take(&mut self.pending_history_clear)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::NewSessionDialog;
+    use super::{NewSessionDialog, SideConfig, SideKind};
 
     #[test]
     fn stale_probe_event_releases_running_state() {
@@ -341,5 +401,23 @@ mod tests {
         assert!(dialog.probe.is_none(), "stale event must not set a result");
         dialog.record_probe(5, true, "ok".to_string());
         assert_eq!(dialog.probe, Some((5, true, "ok".to_string())));
+    }
+
+    #[test]
+    fn side_config_serializes_with_defaults() {
+        let side = SideConfig::default();
+        assert_eq!(side.kind, SideKind::Local);
+        let json = serde_json::to_string(&side).expect("serialize side");
+        let back: SideConfig = serde_json::from_str(&json).expect("deserialize side");
+        assert_eq!(back, side);
+    }
+
+    #[test]
+    fn history_clear_request_is_taken_once() {
+        let mut dialog = NewSessionDialog::new();
+        assert!(!dialog.take_history_clear());
+        dialog.pending_history_clear = true;
+        assert!(dialog.take_history_clear());
+        assert!(!dialog.take_history_clear(), "flag must be consumed once");
     }
 }

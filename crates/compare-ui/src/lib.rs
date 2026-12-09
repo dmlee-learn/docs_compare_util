@@ -11,8 +11,12 @@
 //!   probes, streaming events back to the UI thread.
 //! * [`bridge_link`] — mirrors [`state::WorkspaceController`] into the
 //!   `compare-ai-bridge` [`compare_ai_bridge::SharedState`].
-//! * [`app`]/[`folder_view`]/[`file_view`]/[`dialogs`]/[`widgets`] — the
-//!   egui rendering layer.
+//! * [`settings`] — persisted look-&-feel preferences (theme, editor font,
+//!   editor text color) plus the egui glue that applies them live.
+//! * [`history`] — persisted recent-session list for the new-session dialog
+//!   (FTPS passwords are never written to disk).
+//! * [`settings_dialog`]/[`app`]/[`folder_view`]/[`file_view`]/[`dialogs`]/
+//!   [`widgets`] — the egui rendering layer.
 
 pub mod app;
 pub mod bridge_link;
@@ -20,7 +24,10 @@ pub mod colors;
 pub mod dialogs;
 pub mod file_view;
 pub mod folder_view;
+pub mod history;
 pub mod runner;
+pub mod settings;
+pub mod settings_dialog;
 pub mod state;
 pub mod viewmodel;
 pub mod widgets;
